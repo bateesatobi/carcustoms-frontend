@@ -1,0 +1,18 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Environment overrides (defaults to https://carcustoms.onrender.com)
+.env
+.env.*.local
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/

@@ -1,0 +1,94 @@
+@import '@fontsource/roboto/400.css';
+@import '@fontsource/roboto/500.css';
+@import '@fontsource/roboto/700.css';
+@import '@fontsource/roboto-condensed/400.css';
+@import '@fontsource/roboto-condensed/700.css';
+@import '@fontsource/roboto-mono/400.css';
+@import '@fontsource/roboto-mono/500.css';
+@import '@fontsource/roboto-mono/600.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    font-family: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    color: #102030;
+    background-color: #f2f5f8;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  /* Native tabular alignment for all numbers */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Official CAR Sovereign 2px Micro-Accent Strip */
+.car-ribbon {
+  background: linear-gradient(
+    90deg,
+    #003082 0%,
+    #003082 22%,
+    #ffffff 22%,
+    #ffffff 36%,
+    #289728 36%,
+    #289728 58%,
+    #ffce00 58%,
+    #ffce00 78%,
+    #d21034 78%,
+    #d21034 100%
+  );
+}
+
+/* Authentic ASYCUDA / SAD Form Box Styling (Modernized Clarity-by-Design) */
+.sad-box {
+  @apply bg-white border border-[#CFD9E3] rounded-md transition-colors duration-150;
+}
+.sad-box:focus-within {
+  @apply border-[#134074] ring-2 ring-[#134074]/15;
+}
+.sad-box-label {
+  @apply font-condensed text-[11px] uppercase tracking-wider font-bold text-[#4B6075] flex items-center gap-1.5;
+}
+.sad-box-num {
+  @apply inline-flex items-center justify-center min-w-[20px] h-[16px] px-1 rounded bg-[#EBF1F7] text-[#0B2545] font-mono text-[10px] font-semibold;
+}
+
+/* Native Desktop Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(11, 37, 69, 0.18);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(11, 37, 69, 0.32);
+}
+
+/* Smooth page enter */
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-view {
+  animation: fadeSlideIn 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
