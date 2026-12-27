@@ -25,7 +25,7 @@ import {
   WorkspaceRole,
 } from '../types';
 
-const API_BASE = (import.meta.env.VITE_API_URL || 'https://carcustoms.onrender.com').replace(/\/+$/, '');
+const API_BASE = 'https://carcustoms.onrender.com';
 const TOKEN_STORAGE_KEY = 'sigd_rca_jwt_v2';
 
 let memoryToken: string | null =
