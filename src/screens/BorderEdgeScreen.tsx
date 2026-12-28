@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   RefreshCw,
+  Send,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Wifi,
   WifiOff,
@@ -12,12 +14,23 @@ import { useApp } from '../store/AppContext';
 import { QrGraphic } from '../components/QrGraphic';
 import { formatXaf } from '../utils/taxEngine';
 import { TablePagination, TableToolbar, useTableState } from '../components/TableControls';
-
-type SimCardType = 'VALID_BAE' | 'FORGED_QR' | 'REPLAY_GATE2' | 'SPLIT_BRAIN';
+import { tamperSignedJwtPayload, verifyEd25519JwtOffline, WebCryptoVerifyResult } from '../utils/webCryptoVerify';
+import { goApi } from '../api/goClient';
 
 export const BorderEdgeScreen: React.FC = () => {
-  const { edgeOfflineMode, setEdgeOfflineMode, offlineScans, recordOfflineScan, syncEdgeLogs, createSimpleDs } =
-    useApp();
+  const {
+    edgeOfflineMode,
+    setEdgeOfflineMode,
+    offlineScans,
+    recordOfflineScan,
+    syncEdgeLogs,
+    createSimpleDs,
+    declarations,
+    bescs,
+    jwks,
+    dispatchOriginAcquittal,
+    transitAcquittals,
+  } = useApp();
 
   const scanTable = useTableState(offlineScans, {
     initialPageSize: 5,
@@ -33,19 +46,65 @@ export const BorderEdgeScreen: React.FC = () => {
     },
   });
 
+  // Collect real Ed25519-signed JWTs from live released declarations & validated BESCs
+  const liveSignedTokens = useMemo(() => {
+    const items: { label: string; type: 'BAE' | 'BESC'; ref: string; plate: string; besc: string; office: string; token: string }[] = [];
+    declarations.forEach((d) => {
+      if (d.releaseQrToken && d.releaseQrToken.split('.').length === 3) {
+        items.push({
+          label: `BAE · ${d.dauRef} (${d.officeCode})`,
+          type: 'BAE',
+          ref: d.dauRef,
+          plate: d.truckPlate || 'CA-4821-BG',
+          besc: d.bescNumber || d.dauRef,
+          office: d.officeCode || 'CFBEL',
+          token: d.releaseQrToken,
+        });
+      }
+    });
+    bescs.forEach((b) => {
+      if (b.qrToken && b.qrToken.split('.').length === 3) {
+        items.push({
+          label: `BESC · ${b.bescNumber} (${b.entryOffice})`,
+          type: 'BESC',
+          ref: b.bescNumber,
+          plate: b.containerNo || b.waybillBl,
+          besc: b.bescNumber,
+          office: b.entryOffice || 'CFBEL',
+          token: b.qrToken,
+        });
+      }
+    });
+    return items;
+  }, [declarations, bescs]);
+
   const [tab, setTab] = useState<'SCANNER' | 'DS_SANGO'>('SCANNER');
+  const [tokenInput, setTokenInput] = useState<string>('');
+  const [lastVerifiedToken, setLastVerifiedToken] = useState<string>('');
+  const [consumedLocalTokens, setConsumedLocalTokens] = useState<string[]>([]);
+  const [acquittalSentRef, setAcquittalSentRef] = useState<string>('');
+  const [acquittalLoading, setAcquittalLoading] = useState<boolean>(false);
+
   const [scanResult, setScanResult] = useState<{
-    status: 'IDLE' | 'VALID' | 'FORGED' | 'DUPLICATE' | 'SPLIT_BRAIN';
+    status: 'IDLE' | 'VALID' | 'FORGED' | 'DUPLICATE';
     ref: string;
+    besc: string;
+    office: string;
     plate: string;
     detail: string;
     ms: number;
+    method: string;
+    kid: string;
   }>({
     status: 'IDLE',
     ref: '',
+    besc: '',
+    office: 'CFBEL',
     plate: '',
-    detail: 'Sélectionnez un scénario de scan QR ci-dessous pour tester le Boîtier Edge hors-ligne.',
+    detail: 'Collez un jeton QR signé Ed25519 ou chargez un certificat réel ci-dessous pour exécuter la vérification cryptographique hors-ligne.',
     ms: 0,
+    method: '',
+    kid: '',
   });
 
   // Simplified Small-Trader DS (Bangui-Zongo) state
@@ -55,78 +114,127 @@ export const BorderEdgeScreen: React.FC = () => {
 
   const unsyncedCount = offlineScans.filter((s) => !s.synced).length;
 
-  const runScan = (kind: SimCardType) => {
-    const start = performance.now();
-    const elapsed = Math.max(4, Math.round(performance.now() - start + 5));
+  // F-02: Real cryptographic Ed25519 verification via WebCrypto (0% WAN offline) with server fallback only if browser lacks Ed25519
+  const verifyRealToken = async (rawToken: string, checkReplay = true) => {
+    setAcquittalSentRef('');
+    const trimmed = rawToken.trim();
+    if (!trimmed) return;
 
-    if (kind === 'VALID_BAE') {
-      setScanResult({
-        status: 'VALID',
-        ref: '2026-CFBG-IM4-000911',
-        plate: 'UN-RCA-0418',
-        detail: 'Signature Ed25519 valide · Clé publique locale JWKS vérifiée · Jeton verrouillé LOCAL_CONSUMED sur LAN Beloko.',
-        ms: elapsed,
-      });
-      recordOfflineScan({
-        tokenRef: '2026-CFBG-IM4-000911',
-        tokenType: 'BAE',
-        gate: 'CFBEL — Barrière Sortie 1',
-        plate: 'UN-RCA-0418',
-        outcome: 'VERIFIED_RELEASED',
-        verifyMs: elapsed,
-        synced: !edgeOfflineMode,
-      });
-    } else if (kind === 'FORGED_QR') {
-      setScanResult({
-        status: 'FORGED',
-        ref: '2026-CFBEL-IM4-FAKE99',
-        plate: 'CM-0011-XX',
-        detail: 'Échec cryptographique Ed25519 : valeur CAF ou poids altérés sur le PDF papier. Sortie strictement bloquée.',
-        ms: elapsed,
-      });
-      recordOfflineScan({
-        tokenRef: '2026-CFBEL-IM4-FAKE99',
-        tokenType: 'BAE',
-        gate: 'CFBEL — Barrière Sortie 1',
-        plate: 'CM-0011-XX',
-        outcome: 'REJECTED_FORGED',
-        verifyMs: elapsed,
-        synced: !edgeOfflineMode,
-      });
-    } else if (kind === 'REPLAY_GATE2') {
+    let res: WebCryptoVerifyResult = await verifyEd25519JwtOffline(trimmed, jwks);
+
+    // Fallback to Go Core Ed25519 verifier only if the browser WebCrypto runtime does not support Ed25519 AND online
+    if (!res.valid && !edgeOfflineMode && (res.reason?.includes('WEBCRYPTO') || res.reason?.includes('Unrecognized') || res.reason?.includes('not supported'))) {
+      const srv = await goApi.verifyQr(trimmed);
+      if (srv.ok && srv.data) {
+        const d = srv.data.data as Record<string, unknown> | undefined;
+        res = {
+          valid: srv.data.valid,
+          reason: srv.data.reason,
+          verifyMs: Number(((srv.data.verifyUs ?? 0) / 1000).toFixed(2)),
+          method: 'SERVER_ED25519_FALLBACK',
+          kid: jwks?.activeKid,
+          payload: d
+            ? {
+                type: String(d.type ?? ''),
+                ref: String(d.ref ?? ''),
+                besc: String(d.besc ?? ''),
+                office: String(d.office ?? 'CFBEL'),
+                plate: String(d.plate ?? ''),
+              }
+            : undefined,
+        };
+      }
+    }
+
+    const ref = res.payload?.ref || 'TOKEN-INCONNU';
+    const bescRef = res.payload?.besc || ref;
+    const office = res.payload?.office || 'CFBEL';
+    const plate = res.payload?.plate || 'N/A';
+
+    if (res.valid && checkReplay && consumedLocalTokens.includes(ref)) {
       setScanResult({
         status: 'DUPLICATE',
-        ref: '2026-CFBEL-IM4-001465',
-        plate: 'CA-7710-BG (Copie)',
-        detail: 'Jeton déjà consommé à la Barrière 1 (LOCAL_CONSUMED sur serveur Edge LAN). Tentative de photocopie bloquée sans Internet.',
-        ms: elapsed,
+        ref,
+        besc: bescRef,
+        office,
+        plate,
+        detail: `Signature Ed25519 authentique, mais le jeton ${ref} est déjà marqué LOCAL_CONSUMED sur la barrière locale (rejeu bloqué sans Internet).`,
+        ms: res.verifyMs,
+        method: res.method,
+        kid: res.kid ?? '',
       });
-      recordOfflineScan({
-        tokenRef: '2026-CFBEL-IM4-001465',
-        tokenType: 'BAE',
-        gate: 'CFBEL — Barrière Sortie 2',
-        plate: 'CA-7710-BG',
+      void recordOfflineScan({
+        tokenRef: ref,
+        tokenType: (res.payload?.type as 'BAE' | 'BESC') || 'BAE',
+        gate: `${office} — Barrière Sortie 2`,
+        plate,
         outcome: 'REJECTED_DUPLICATE_LOCAL',
-        verifyMs: elapsed,
+        verifyMs: res.verifyMs,
+        synced: !edgeOfflineMode,
+      });
+      return;
+    }
+
+    if (res.valid) {
+      setLastVerifiedToken(trimmed);
+      setConsumedLocalTokens((prev) => (prev.includes(ref) ? prev : [...prev, ref]));
+      setScanResult({
+        status: 'VALID',
+        ref,
+        besc: bescRef,
+        office,
+        plate,
+        detail: `Signature cryptographique Ed25519 vérifiée (${res.method}) · Clé publique ${res.kid ?? 'JWKS'} · Passage autorisé & apurement autorité d’origine prêt.`,
+        ms: res.verifyMs,
+        method: res.method,
+        kid: res.kid ?? '',
+      });
+      void recordOfflineScan({
+        tokenRef: ref,
+        tokenType: (res.payload?.type as 'BAE' | 'BESC') || 'BAE',
+        gate: `${office} — Barrière Sortie 1`,
+        plate,
+        outcome: 'VERIFIED_RELEASED',
+        verifyMs: res.verifyMs,
         synced: !edgeOfflineMode,
       });
     } else {
+      setLastVerifiedToken('');
       setScanResult({
-        status: 'SPLIT_BRAIN',
-        ref: '2026-CFBEL-IM4-001479',
-        plate: 'CM-LT-8924-K',
-        detail: 'Révoqué au HQ pendant coupure WAN : journal physique conservé + alerte d’interception brigade mobile générée.',
-        ms: elapsed,
+        status: 'FORGED',
+        ref,
+        besc: bescRef,
+        office,
+        plate,
+        detail: `Échec cryptographique Ed25519 réel (${res.reason ?? 'TAMPERED_OR_FORGED_QR'}). Document falsifié, expiré ou altéré : sortie strictement bloquée.`,
+        ms: res.verifyMs,
+        method: res.method,
+        kid: res.kid ?? '',
       });
-      recordOfflineScan({
-        tokenRef: '2026-CFBEL-IM4-001479',
+      void recordOfflineScan({
+        tokenRef: ref,
         tokenType: 'BAE',
-        gate: 'CFBEL — Barrière Sortie 1',
-        plate: 'CM-LT-8924-K',
-        outcome: 'SPLIT_BRAIN_ALERT',
-        verifyMs: elapsed,
-        synced: false,
+        gate: `${office} — Barrière Sortie 1`,
+        plate,
+        outcome: 'REJECTED_FORGED',
+        verifyMs: res.verifyMs,
+        synced: !edgeOfflineMode,
       });
+    }
+  };
+
+  const handleDispatchAcquittal = async () => {
+    if (!lastVerifiedToken || scanResult.status !== 'VALID') return;
+    setAcquittalLoading(true);
+    const acq = await dispatchOriginAcquittal({
+      bescNumber: scanResult.besc,
+      dauRef: scanResult.ref,
+      borderOffice: scanResult.office,
+      verifiedToken: lastVerifiedToken,
+    });
+    setAcquittalLoading(false);
+    if (acq) {
+      setAcquittalSentRef(`${acq.messageRef} → ${acq.originAuthority}`);
     }
   };
 
@@ -202,65 +310,111 @@ export const BorderEdgeScreen: React.FC = () => {
                   ? 'bg-[#0F5132] border-emerald-400'
                   : scanResult.status === 'FORGED' || scanResult.status === 'DUPLICATE'
                   ? 'bg-[#842029] border-rose-400'
-                  : scanResult.status === 'SPLIT_BRAIN'
-                  ? 'bg-[#664D03] border-amber-400'
-                  : 'bg-[#13263E] border-white/15'
+                  : 'bg-[#163219] border-white/15'
               }`}
             >
               {scanResult.status === 'VALID' && <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-300" />}
               {(scanResult.status === 'FORGED' || scanResult.status === 'DUPLICATE') && (
                 <XCircle className="w-12 h-12 mx-auto text-rose-200" />
               )}
-              {scanResult.status === 'SPLIT_BRAIN' && <ShieldAlert className="w-12 h-12 mx-auto text-amber-300" />}
+              {scanResult.status === 'IDLE' && <ShieldCheck className="w-10 h-10 mx-auto text-gold-400" />}
 
               <div className="font-condensed text-xl uppercase tracking-wide font-bold">
-                {scanResult.status === 'IDLE' && 'PRÊT À SCANNER UN QR CODE'}
-                {scanResult.status === 'VALID' && '✓ VALIDE — OUVRIR BARRIÈRE'}
-                {scanResult.status === 'FORGED' && '⛔ REJETÉ — FAUX DOCUMENT'}
-                {scanResult.status === 'DUPLICATE' && '⛔ BLOQUÉ — DÉJÀ UTILISÉ (LAN)'}
-                {scanResult.status === 'SPLIT_BRAIN' && '⚠ CONFLIT RÉVOCATION HORS-LIGNE'}
+                {scanResult.status === 'IDLE' && 'PRÊT — VÉRIFICATION ED25519 HORS-LIGNE'}
+                {scanResult.status === 'VALID' && '✓ AUTHENTIQUE — OUVRIR BARRIÈRE'}
+                {scanResult.status === 'FORGED' && '⛔ REJETÉ — SIGNATURE INVALIDE'}
+                {scanResult.status === 'DUPLICATE' && '⛔ BLOQUÉ — REJEU DÉTECTÉ (LAN)'}
               </div>
 
               {scanResult.ms > 0 && (
                 <div className="font-mono text-xs bg-black/25 inline-block px-2.5 py-0.5 rounded">
-                  Ed25519 vérifié en {scanResult.ms} ms · {scanResult.ref}
+                  Temps réel WebCrypto : {scanResult.ms} ms · {scanResult.ref}
                 </div>
               )}
 
               <p className="text-xs text-white/90 leading-relaxed">{scanResult.detail}</p>
+
+              {/* F-09: Notify Origin Authority (CAMCIS Cameroon / DGDDI Congo) upon verified arrival */}
+              {scanResult.status === 'VALID' && (
+                <div className="pt-2 border-t border-white/15 space-y-2">
+                  <button
+                    type="button"
+                    disabled={acquittalLoading}
+                    onClick={() => void handleDispatchAcquittal()}
+                    className="w-full py-2 px-3 rounded-lg bg-gold-500 hover:bg-gold-600 text-sovereign-950 font-bold text-xs inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {acquittalLoading
+                      ? 'Transmission de l’apurement…'
+                      : 'Notifier l’Autorité d’Origine (CAMCIS / Congo)'}
+                  </button>
+                  {acquittalSentRef && (
+                    <div className="text-[11px] font-mono text-emerald-200 bg-black/25 rounded px-2 py-1">
+                      ✓ {acquittalSentRef}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Interactive Simulation Buttons */}
-            <div className="space-y-2 pt-1">
-              <div className="text-[10px] font-condensed uppercase tracking-widest text-slate-400 font-bold">
-                Simuler un Scan Camion à Beloko
+            {/* Real Ed25519 Signed Token Input + Live Test Controls */}
+            <div className="space-y-2.5 pt-1">
+              <div className="text-[10px] font-condensed uppercase tracking-widest text-gold-400 font-bold">
+                Vérificateur Cryptographique Réel (JWKS {jwks?.activeKid ?? 'en cache'})
               </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
+              <textarea
+                rows={2}
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                placeholder="Collez un jeton JWT Ed25519 (HEADER.PAYLOAD.SIGNATURE)…"
+                className="w-full rounded-lg bg-black/35 border border-white/20 px-2.5 py-2 font-mono text-[10px] text-white placeholder:text-slate-400"
+              />
+              <div className="flex gap-2">
                 <button
-                  onClick={() => runScan('VALID_BAE')}
-                  className="py-2.5 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 font-semibold text-left"
+                  type="button"
+                  onClick={() => void verifyRealToken(tokenInput, true)}
+                  className="flex-1 py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 font-semibold text-xs"
                 >
-                  ✓ Bon à Enlever Valide
+                  Vérifier Signature Ed25519
                 </button>
                 <button
-                  onClick={() => runScan('REPLAY_GATE2')}
-                  className="py-2.5 px-3 rounded-lg bg-rose-800 hover:bg-rose-700 font-semibold text-left"
+                  type="button"
+                  onClick={() => {
+                    const src = tokenInput.trim() || liveSignedTokens[0]?.token || '';
+                    const tampered = tamperSignedJwtPayload(src);
+                    setTokenInput(tampered);
+                    void verifyRealToken(tampered, false);
+                  }}
+                  className="py-2 px-3 rounded-lg bg-rose-800 hover:bg-rose-700 font-semibold text-xs"
                 >
-                  ⛔ Copie Barrière 2
-                </button>
-                <button
-                  onClick={() => runScan('FORGED_QR')}
-                  className="py-2.5 px-3 rounded-lg bg-red-900 hover:bg-red-800 font-semibold text-left"
-                >
-                  ⛔ PDF / QR Falsifié
-                </button>
-                <button
-                  onClick={() => runScan('SPLIT_BRAIN')}
-                  className="py-2.5 px-3 rounded-lg bg-amber-800 hover:bg-amber-700 font-semibold text-left"
-                >
-                  ⚠ Alerte Split-Brain
+                  Altérer 1 Octet (Test)
                 </button>
               </div>
+              {liveSignedTokens.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] text-slate-300">Certificats réels signés par la DGDDI :</div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {liveSignedTokens.slice(0, 3).map((item) => (
+                      <button
+                        key={item.ref}
+                        type="button"
+                        onClick={() => {
+                          setTokenInput(item.token);
+                          void verifyRealToken(item.token, true);
+                        }}
+                        className="py-1.5 px-2.5 rounded bg-white/10 hover:bg-white/20 text-left text-[11px] font-mono truncate"
+                      >
+                        ✓ {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {transitAcquittals.length > 0 && (
+                <div className="pt-2 border-t border-white/10 text-[10px] text-slate-300">
+                  Dernier apurement origine : <strong className="text-gold-400">{transitAcquittals[0].messageRef}</strong> ({transitAcquittals[0].originCountry})
+                </div>
+              )}
             </div>
           </div>
 

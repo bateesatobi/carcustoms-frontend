@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { goApi, setAuthToken } from '../api/goClient';
+import { goApi, LoginStep1Response, setAuthToken } from '../api/goClient';
 import {
   ApiPartnerCert,
+  AsycudaInteropLog,
   AuditLogEntry,
   AuthSessionUser,
   AuthView,
@@ -29,9 +30,11 @@ import {
   SystemUserAccount,
   TariffLine,
   TradeEntity,
+  TransitAcquittal,
   WorkspaceRole,
 } from '../types';
 import { ROLE_DEFINITIONS } from '../config/rbac';
+import { JwksDocument, loadJwksOffline, saveJwksOffline } from '../utils/webCryptoVerify';
 
 interface ToastMessage {
   id: string;
@@ -46,7 +49,9 @@ interface AppState {
   authView: AuthView;
   setAuthView: (v: AuthView) => void;
   currentUser: AuthSessionUser | null;
-  loginWithCredentials: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginWithCredentials: (username: string, password: string) => Promise<{ ok: boolean; error?: string; mfaChallenge?: LoginStep1Response }>;
+  verifyMfaLogin: (challengeToken: string, code: string) => Promise<{ ok: boolean; error?: string; passwordChangeRequired?: boolean; passwordChangeToken?: string; user?: AuthSessionUser }>;
+  completeFirstLoginPassword: (passwordChangeToken: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
   role: WorkspaceRole;
   roles: RBACRoleConfig[];
@@ -81,6 +86,9 @@ interface AppState {
   systemUsers: SystemUserAccount[];
   apiCerts: ApiPartnerCert[];
   documents: CustomsDocument[];
+  transitAcquittals: TransitAcquittal[];
+  interopLogs: AsycudaInteropLog[];
+  jwks: JwksDocument | null;
   activeHsmKid: string;
   goBackendOnline: boolean;
   goMerkleRoot: string;
@@ -126,7 +134,13 @@ interface AppState {
     originCifXaf: number;
   }) => Promise<BescRecord | null>;
   updateBesc: (id: string, patch: { consignor?: string; corridor?: string; containerNo?: string; status?: string }) => Promise<boolean>;
+  validateBescDocGate: (id: string, decision: 'APPROVE' | 'REJECT', checkedDocs: string[], notes?: string) => Promise<boolean>;
   deleteBesc: (id: string) => Promise<boolean>;
+
+  // F-09 & F-10: Origin Acquittals & ASYCUDAWorld / CAMCIS Interop
+  dispatchOriginAcquittal: (payload: { trackingId?: string; bescNumber?: string; dauRef?: string; borderOffice?: string; verifiedToken?: string }) => Promise<TransitAcquittal | null>;
+  syncDeclarationAsycuda: (declarationRef: string, direction?: 'OUTBOUND' | 'INBOUND') => Promise<AsycudaInteropLog | null>;
+  syncCamcisTransit: (reference: string) => Promise<AsycudaInteropLog | null>;
 
   logConsignmentMilestone: (trackId: string, location: string, event: string, nextNode?: ConsignmentTrack['currentNodeId']) => Promise<void>;
   toggleESealTamper: (trackId: string) => Promise<void>;
@@ -267,6 +281,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [systemUsers, setSystemUsers] = useState<SystemUserAccount[]>([]);
   const [apiCerts, setApiCerts] = useState<ApiPartnerCert[]>([]);
   const [documents, setDocuments] = useState<CustomsDocument[]>([]);
+  const [transitAcquittals, setTransitAcquittals] = useState<TransitAcquittal[]>([]);
+  const [interopLogs, setInteropLogs] = useState<AsycudaInteropLog[]>([]);
+  const [jwks, setJwks] = useState<JwksDocument | null>(() => loadJwksOffline());
   const [activeHsmKid, setActiveHsmKid] = useState<string>('dgddi-rca-hsm-2026-k1');
   const [goBackendOnline, setGoBackendOnline] = useState<boolean>(false);
   const [goMerkleRoot, setGoMerkleRoot] = useState<string>('');
@@ -283,12 +300,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const dismissToast = (id: string) => setToasts((prev) => prev.filter((t) => t.id !== id));
 
   const hydratePublic = useCallback(async () => {
-    const pub = await goApi.publicSummary();
+    const [pub, jwksRes] = await Promise.all([goApi.publicSummary(), goApi.exportJwks()]);
     if (pub.ok && pub.data) {
       setOffices(pub.data.offices);
       setTariffs(pub.data.tariffs);
       setEdgeNodes(pub.data.edgeNodes);
       setTracking(pub.data.activeTracking);
+    }
+    if (jwksRes.ok && jwksRes.data) {
+      setJwks(jwksRes.data);
+      saveJwksOffline(jwksRes.data);
     }
   }, []);
 
@@ -320,8 +341,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRoles(d.roles ?? []);
       setApiCerts(d.apiCerts ?? []);
       setDocuments(d.documents ?? []);
+      setTransitAcquittals(d.transitAcquittals ?? []);
+      setInteropLogs(d.interopLogs ?? []);
       setActiveHsmKid(d.activeHsmKid ?? '');
       setGoMerkleRoot(d.merkleRoot ?? '');
+    }
+    const jwksRes = await goApi.exportJwks();
+    if (jwksRes.ok && jwksRes.data) {
+      setJwks(jwksRes.data);
+      saveJwksOffline(jwksRes.data);
     }
   }, []);
 
@@ -364,7 +392,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       : null);
 
-  const loginWithCredentials = async (username: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+  const finalizeAuthenticatedSession = async (
+    token: string,
+    user: AuthSessionUser,
+    roleConfig?: RBACRoleConfig
+  ) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    const r = user.role;
+    setRoleState(r);
+    const defScreen =
+      roleConfig?.defaultScreen ??
+      ROLE_DEFINITIONS[r]?.defaultScreen ??
+      roleConfig?.allowedScreens?.[0] ??
+      'dashboard';
+    setScreen(defScreen);
+    await refreshWorkspace();
+    setAuthView('app');
+    const roleTitle = roleConfig?.labelFr ?? ROLE_DEFINITIONS[r]?.labelFr ?? r;
+    pushToast('success', `Bienvenue · ${user.fullName}`, `${roleTitle} · 2FA vérifié`);
+  };
+
+  const loginWithCredentials: AppState['loginWithCredentials'] = async (username, password) => {
     const res = await goApi.login(username.trim(), password);
     if (!res.ok || !res.data) {
       const errMsg =
@@ -378,20 +427,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushToast('error', 'Échec d’authentification', errMsg);
       return { ok: false, error: errMsg };
     }
-    setAuthToken(res.data.token);
-    setCurrentUser(res.data.user);
-    const r = res.data.user.role;
-    setRoleState(r);
-    const defScreen =
-      res.data.roleConfig?.defaultScreen ??
-      ROLE_DEFINITIONS[r]?.defaultScreen ??
-      res.data.roleConfig?.allowedScreens?.[0] ??
-      'dashboard';
-    setScreen(defScreen);
-    await refreshWorkspace();
-    setAuthView('app');
-    const roleTitle = res.data.roleConfig?.labelFr ?? ROLE_DEFINITIONS[r]?.labelFr ?? r;
-    pushToast('success', `Bienvenue · ${res.data.user.fullName}`, roleTitle);
+    if (res.data.mfaRequired && res.data.challengeToken) {
+      pushToast('info', 'Vérification 2FA requise', 'Saisissez votre code TOTP à 6 chiffres pour poursuivre.');
+      return { ok: true, mfaChallenge: res.data };
+    }
+    if (res.data.token) {
+      await finalizeAuthenticatedSession(res.data.token, res.data.user, res.data.roleConfig);
+      return { ok: true };
+    }
+    return { ok: false, error: 'Réponse d’authentification incomplète.' };
+  };
+
+  const verifyMfaLogin: AppState['verifyMfaLogin'] = async (challengeToken, code) => {
+    const res = await goApi.verifyMfa(challengeToken, code.trim());
+    if (!res.ok || !res.data) {
+      const errMsg =
+        res.error === 'INVALID_MFA_CODE'
+          ? 'Code 2FA à 6 chiffres invalide ou expiré.'
+          : res.error === 'INVALID_OR_EXPIRED_MFA_CHALLENGE'
+          ? 'Session 2FA expirée. Veuillez recommencer la connexion.'
+          : 'Échec de vérification du second facteur.';
+      pushToast('error', 'Échec 2FA', errMsg);
+      return { ok: false, error: errMsg };
+    }
+    if (res.data.passwordChangeRequired && res.data.passwordChangeToken) {
+      pushToast('warning', 'Changement de mot de passe obligatoire', 'Première connexion détectée : définissez un mot de passe personnel fort.');
+      return {
+        ok: true,
+        passwordChangeRequired: true,
+        passwordChangeToken: res.data.passwordChangeToken,
+        user: res.data.user,
+      };
+    }
+    if (res.data.token) {
+      await finalizeAuthenticatedSession(res.data.token, res.data.user, res.data.roleConfig);
+      return { ok: true };
+    }
+    return { ok: false, error: 'Impossible de finaliser la session.' };
+  };
+
+  const completeFirstLoginPassword: AppState['completeFirstLoginPassword'] = async (passwordChangeToken, newPassword) => {
+    const res = await goApi.changeFirstLoginPassword(passwordChangeToken, newPassword);
+    if (!res.ok || !res.data?.token) {
+      const errMsg =
+        res.error === 'WEAK_OR_DEFAULT_PASSWORD'
+          ? 'Le mot de passe doit comporter au moins 8 caractères et être différent du mot de passe initial.'
+          : 'Impossible de mettre à jour le mot de passe.';
+      pushToast('error', 'Mot de passe refusé', errMsg);
+      return { ok: false, error: errMsg };
+    }
+    await finalizeAuthenticatedSession(res.data.token, res.data.user, res.data.roleConfig);
     return { ok: true };
   };
 
@@ -405,7 +490,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const handleApiError = (action: string, error?: string, status?: number) => {
-    if (status === 403) {
+    if (error === 'MANDATE_REQUIRED') {
+      pushToast(
+        'error',
+        `Mandat actif requis (${action})`,
+        'Refusé côté serveur : aucun mandat actif pour cet importateur (NIU) et ce régime douanier.'
+      );
+    } else if (error === 'BESC_PRELOADING_DOCS_NOT_VALIDATED') {
+      pushToast(
+        'error',
+        `Porte documentaire OGEFREM bloquée (${action})`,
+        'Les documents pré-chargement de ce BESC doivent être validés avant tout chargement ou dépôt DAU.'
+      );
+    } else if (status === 403) {
       pushToast('error', `Accès refusé (${action})`, 'Votre profil actuel ne dispose pas des droits requis pour cette opération.');
     } else if (status === 401) {
       pushToast('error', 'Session expirée', 'Veuillez vous reconnecter pour continuer.');
@@ -487,6 +584,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await refreshWorkspace();
     pushToast('success', 'BESC mis à jour', 'Modifications enregistrées avec succès.');
     return true;
+  };
+
+  const validateBescDocGate: AppState['validateBescDocGate'] = async (id, decision, checkedDocs, notes) => {
+    const res = await goApi.validateBescDocGate(id, { decision, checkedDocs, notes });
+    if (!res.ok) {
+      handleApiError('Porte documentaire OGEFREM', res.error, res.status);
+      return false;
+    }
+    await refreshWorkspace();
+    pushToast(
+      decision === 'APPROVE' ? 'success' : 'warning',
+      decision === 'APPROVE' ? 'Chargement autorisé · BESC signé Ed25519' : 'Documents rejetés · Chargement bloqué',
+      res.data?.bescNumber
+    );
+    return true;
+  };
+
+  const dispatchOriginAcquittal: AppState['dispatchOriginAcquittal'] = async (payload) => {
+    const res = await goApi.dispatchAcquittal(payload);
+    if (!res.ok || !res.data) {
+      handleApiError('Notification Autorité d’Origine', res.error, res.status);
+      return null;
+    }
+    if (currentUser) await refreshWorkspace();
+    pushToast(
+      'success',
+      `Apurement transmis · ${res.data.messageRef}`,
+      `Notifié à ${res.data.originAuthority} (signature Ed25519)`
+    );
+    return res.data;
+  };
+
+  const syncDeclarationAsycuda: AppState['syncDeclarationAsycuda'] = async (declarationRef, direction = 'OUTBOUND') => {
+    const res = await goApi.syncAsycuda(declarationRef, direction);
+    if (!res.ok || !res.data) {
+      handleApiError('Pont ASYCUDAWorld', res.error, res.status);
+      return null;
+    }
+    await refreshWorkspace();
+    pushToast('success', `ASYCUDAWorld synchronisé · ${res.data.correlationId}`, res.data.summary);
+    return res.data;
+  };
+
+  const syncCamcisTransit: AppState['syncCamcisTransit'] = async (reference) => {
+    const res = await goApi.syncCamcis(reference);
+    if (!res.ok || !res.data) {
+      handleApiError('Pont CAMCIS Cameroun', res.error, res.status);
+      return null;
+    }
+    await refreshWorkspace();
+    pushToast('success', `Transit CAMCIS synchronisé · ${res.data.correlationId}`, res.data.summary);
+    return res.data;
   };
 
   const deleteBesc: AppState['deleteBesc'] = async (id) => {
@@ -915,6 +1064,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAuthView,
         currentUser,
         loginWithCredentials,
+        verifyMfaLogin,
+        completeFirstLoginPassword,
         logout,
         role,
         roles,
@@ -948,6 +1099,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         systemUsers,
         apiCerts,
         documents,
+        transitAcquittals,
+        interopLogs,
+        jwks,
         activeHsmKid,
         goBackendOnline,
         goMerkleRoot,
@@ -960,7 +1114,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteDeclaration,
         createBesc,
         updateBesc,
+        validateBescDocGate,
         deleteBesc,
+        dispatchOriginAcquittal,
+        syncDeclarationAsycuda,
+        syncCamcisTransit,
         logConsignmentMilestone,
         toggleESealTamper,
         acquitTransitTrack,

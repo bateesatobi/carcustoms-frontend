@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { BookOpenCheck, CalendarPlus, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
+import { BookOpenCheck, CalendarPlus, CheckCircle2, Lock, Scale, ShieldCheck } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { TablePagination, TableToolbar, useTableState } from '../components/TableControls';
+import { CAR_STATUTORY_LAWS } from '../utils/taxEngine';
 
 export const TariffAuditScreen: React.FC = () => {
   const { tariffs, auditLogs, scheduleTariffUpdate, pushToast, lang } = useApp();
@@ -58,6 +59,41 @@ export const TariffAuditScreen: React.FC = () => {
         >
           <CalendarPlus className="w-3.5 h-3.5" /> Programmer Loi de Finances 2027
         </button>
+      </div>
+
+      {/* Statutory Legal Basis: CAR Code Général des Impôts (màj 2022) · Code des Douanes CEMAC · OHADA / BEAC */}
+      <div className="bg-white rounded-lg shadow-native overflow-hidden border border-sovereign-200/70">
+        <div className="px-5 py-3 bg-sovereign-900 text-white flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-sm">
+            <Scale className="w-4 h-4 text-gold-400" />
+            <span>
+              {lang === 'en'
+                ? 'Central African Republic Statutory Tax, Customs & OHADA Legal Framework'
+                : 'Cadre Légal Douanier & Fiscal RCA (CGI 2022 · Code CEMAC · OHADA / BEAC)'}
+            </span>
+          </div>
+          <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-gold-500/20 text-gold-300 border border-gold-400/30">
+            CGI RCA (màj 2022) · CEMAC · OHADA
+          </span>
+        </div>
+        <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {CAR_STATUTORY_LAWS.map((law) => (
+            <div key={law.code} className="rounded-lg border border-slate-200 bg-sovereign-50/40 p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] font-bold text-sovereign-800 bg-white border border-sovereign-200 px-1.5 py-0.5 rounded">
+                  {law.code}
+                </span>
+                <span className="text-[10px] text-slate-500 truncate">{law.source}</span>
+              </div>
+              <div className="font-bold text-sovereign-900">
+                {lang === 'en' ? law.titleEn : law.titleFr}
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                {lang === 'en' ? law.summaryEn : law.summaryFr}
+              </p>
+            </div>
+          ))}
+        </div>
       </div>
 
       {showSchedule && (

@@ -1,5 +1,6 @@
 import {
   ApiPartnerCert,
+  AsycudaInteropLog,
   AuditLogEntry,
   AuthSessionUser,
   BescRecord,
@@ -22,8 +23,10 @@ import {
   SystemUserAccount,
   TariffLine,
   TradeEntity,
+  TransitAcquittal,
   WorkspaceRole,
 } from '../types';
+import { JwksDocument } from '../utils/webCryptoVerify';
 
 const API_BASE = 'https://carcustoms.onrender.com';
 const TOKEN_STORAGE_KEY = 'sigd_rca_jwt_v2';
@@ -97,8 +100,36 @@ export interface WorkspaceBootstrapResponse {
   roles: RBACRoleConfig[];
   apiCerts: ApiPartnerCert[];
   documents: CustomsDocument[];
+  transitAcquittals?: TransitAcquittal[];
+  interopLogs?: AsycudaInteropLog[];
   activeHsmKid: string;
   merkleRoot: string;
+}
+
+export interface LoginStep1Response {
+  // Real 2FA challenge response (F-03)
+  mfaRequired?: boolean;
+  mfaMethod?: string;
+  mustChangePassword?: boolean;
+  challengeToken?: string;
+  challengeExpiresAt?: number;
+  totpUri?: string;
+  totpSecretMasked?: string;
+  totpDemoCode?: string;
+  // Backward compatibility if direct token returned
+  token?: string;
+  expiresAt?: number;
+  user: AuthSessionUser;
+  roleConfig?: RBACRoleConfig;
+}
+
+export interface MfaVerifyResponse {
+  passwordChangeRequired?: boolean;
+  passwordChangeToken?: string;
+  token?: string;
+  expiresAt: number;
+  user: AuthSessionUser;
+  roleConfig?: RBACRoleConfig;
 }
 
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 30000): Promise<ApiResult<T>> {
@@ -151,17 +182,28 @@ export const goApi = {
   health: () => request<GoHealthResponse>('/health', undefined, 20000),
   publicSummary: () => request<PublicSummaryResponse>('/api/v1/public/summary'),
   publicTrack: (q: string) => request<{ tracking: ConsignmentTrack[] }>(`/api/v1/public/track?q=${encodeURIComponent(q)}`),
+  exportJwks: () => request<JwksDocument>('/api/v1/edge/jwks'),
   verifyQr: (token: string) =>
     request<{ valid: boolean; reason?: string; verifyUs: number; data?: Record<string, unknown> }>('/api/v1/qr/verify', {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
 
-  // Auth
+  // Auth (F-03: 2FA TOTP + Forced First-Login Password Rotation)
   login: (username: string, password: string) =>
-    request<{ token: string; expiresAt: number; user: AuthSessionUser; roleConfig?: RBACRoleConfig }>('/api/v1/auth/login', {
+    request<LoginStep1Response>('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
+    }),
+  verifyMfa: (challengeToken: string, code: string) =>
+    request<MfaVerifyResponse>('/api/v1/auth/mfa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ challengeToken, code }),
+    }),
+  changeFirstLoginPassword: (passwordChangeToken: string, newPassword: string) =>
+    request<{ token: string; expiresAt: number; user: AuthSessionUser; roleConfig?: RBACRoleConfig }>('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ passwordChangeToken, newPassword }),
     }),
   logout: () => request<{ status: string }>('/api/v1/auth/logout', { method: 'POST' }),
 
@@ -197,9 +239,14 @@ export const goApi = {
       body: JSON.stringify(payload),
     }),
 
-  // BESC
+  // BESC + OGEFREM Pre-Loading Document Validation Gate (F-11)
   createBesc: (payload: Record<string, unknown>) =>
     request<{ besc: BescRecord; tracking: ConsignmentTrack }>('/api/v1/besc', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  validateBescDocGate: (id: string, payload: { decision: 'APPROVE' | 'REJECT'; checkedDocs?: string[]; notes?: string }) =>
+    request<BescRecord>(`/api/v1/besc/${encodeURIComponent(id)}/validate-docs`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -210,6 +257,25 @@ export const goApi = {
     }),
   deleteBesc: (id: string) =>
     request<{ status: string }>(`/api/v1/besc/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // F-09 & F-10: Origin Authority Acquittals (CAMCIS/Congo) & ASYCUDAWorld Interop Bridge
+  listAcquittals: () => request<{ acquittals: TransitAcquittal[] }>('/api/v1/interop/acquittals'),
+  dispatchAcquittal: (payload: { trackingId?: string; bescNumber?: string; dauRef?: string; borderOffice?: string; verifiedToken?: string }) =>
+    request<TransitAcquittal>('/api/v1/interop/acquittals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listInteropLogs: () => request<{ interopLogs: AsycudaInteropLog[] }>('/api/v1/interop/logs'),
+  syncAsycuda: (declarationRef: string, direction: 'OUTBOUND' | 'INBOUND' = 'OUTBOUND') =>
+    request<AsycudaInteropLog>('/api/v1/interop/asycuda/sync', {
+      method: 'POST',
+      body: JSON.stringify({ declarationRef, direction }),
+    }),
+  syncCamcis: (reference: string) =>
+    request<AsycudaInteropLog>('/api/v1/interop/camcis/sync', {
+      method: 'POST',
+      body: JSON.stringify({ reference }),
+    }),
 
   // Tracking
   logMilestone: (trackId: string, location: string, event: string, nextNode?: string) =>

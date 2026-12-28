@@ -27,6 +27,7 @@ export const DeclarationsScreen: React.FC = () => {
     amendDeclaration,
     updateDeclaration,
     deleteDeclaration,
+    syncDeclarationAsycuda,
     viewDocument,
     setScreen,
   } = useApp();
@@ -190,6 +191,11 @@ export const DeclarationsScreen: React.FC = () => {
                               label: 'PDF Officiel A4 + QR',
                               icon: <Printer className="w-3.5 h-3.5" />,
                               onClick: () => openOfficialDauBaePdf(d),
+                            },
+                            {
+                              label: 'Synchroniser ASYCUDAWorld (XML)',
+                              icon: <ShieldCheck className="w-3.5 h-3.5" />,
+                              onClick: () => void syncDeclarationAsycuda(d.dauRef, 'OUTBOUND'),
                             },
                             {
                               label: 'Supprimer',

@@ -17,8 +17,8 @@
     font-family: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-size: 14px;
     line-height: 1.45;
-    color: #102030;
-    background-color: #f2f5f8;
+    color: #142616;
+    background-color: #f3f6f0;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
@@ -49,16 +49,16 @@
 
 /* Authentic ASYCUDA / SAD Form Box Styling (Modernized Clarity-by-Design) */
 .sad-box {
-  @apply bg-white border border-[#CFD9E3] rounded-md transition-colors duration-150;
+  @apply bg-white border border-[#CAD8C6] rounded-md transition-colors duration-150;
 }
 .sad-box:focus-within {
-  @apply border-[#134074] ring-2 ring-[#134074]/15;
+  @apply border-[#2A582E] ring-2 ring-[#2A582E]/15;
 }
 .sad-box-label {
-  @apply font-condensed text-[11px] uppercase tracking-wider font-bold text-[#4B6075] flex items-center gap-1.5;
+  @apply font-condensed text-[11px] uppercase tracking-wider font-bold text-[#465E48] flex items-center gap-1.5;
 }
 .sad-box-num {
-  @apply inline-flex items-center justify-center min-w-[20px] h-[16px] px-1 rounded bg-[#EBF1F7] text-[#0B2545] font-mono text-[10px] font-semibold;
+  @apply inline-flex items-center justify-center min-w-[20px] h-[16px] px-1 rounded bg-[#E7F0E4] text-[#1B3B1E] font-mono text-[10px] font-semibold;
 }
 
 /* Native Desktop Scrollbars */
@@ -70,11 +70,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(11, 37, 69, 0.18);
+  background: rgba(27, 59, 30, 0.22);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(11, 37, 69, 0.32);
+  background: rgba(27, 59, 30, 0.38);
 }
 
 /* Smooth page enter */

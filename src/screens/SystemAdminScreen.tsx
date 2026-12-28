@@ -100,6 +100,10 @@ export const SystemAdminScreen: React.FC = () => {
     edgeNodes,
     systemUsers,
     apiCerts,
+    declarations,
+    bescs,
+    interopLogs,
+    transitAcquittals,
     activeHsmKid,
     rotateHsmKey,
     pushCrlToEdge,
@@ -111,7 +115,14 @@ export const SystemAdminScreen: React.FC = () => {
     createRole,
     updateRole,
     deleteRole,
+    syncDeclarationAsycuda,
+    syncCamcisTransit,
+    dispatchOriginAcquittal,
   } = useApp();
+
+  const [selectedAsycudaDau, setSelectedAsycudaDau] = useState<string>('');
+  const [selectedCamcisRef, setSelectedCamcisRef] = useState<string>('');
+  const [previewXml, setPreviewXml] = useState<string>('');
 
   const t = I18N[lang];
   const [tab, setTab] = useState<'ROLES' | 'IAM' | 'EDGE' | 'HSM' | 'API'>('ROLES');
@@ -926,9 +937,157 @@ export const SystemAdminScreen: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 5: PARTNER GATEWAYS */}
+      {/* TAB 5: ASYCUDAWORLD, CAMCIS & PARTNER INTEROPERABILITY BRIDGE (F-09 + F-10) */}
       {tab === 'API' && (
         <div className="space-y-5">
+          {/* F-10: Live ASYCUDAWorld RCA (live since 2023) + CAMCIS Cameroon Bridge */}
+          <div className="bg-white rounded-lg shadow-native overflow-hidden border border-sovereign-200">
+            <div className="px-5 py-3.5 bg-sovereign-900 text-white flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Globe2 className="w-4 h-4 text-gold-400" />
+                Pont d’Interopérabilité ASYCUDAWorld RCA (en production depuis 2023) &amp; CAMCIS Cameroun
+              </div>
+              <span className="px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 font-mono text-[10px] font-bold">
+                ● EDI XML / API ACTIF
+              </span>
+            </div>
+
+            <div className="p-4 grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+              {/* 1. ASYCUDAWorld SAD XML Bridge */}
+              <div className="rounded-lg border border-sovereign-200 bg-sovereign-50/50 p-3.5 space-y-2.5">
+                <div className="font-bold text-sovereign-900">1. Synchronisation SYDONIA / ASYCUDAWorld RCA</div>
+                <p className="text-[11px] text-slate-600">
+                  Interopérabilité directe avec le cœur national ASYCUDAWorld (WCO DM 4.1 / SAD XML) — évite tout système parallèle.
+                </p>
+                <select
+                  value={selectedAsycudaDau || declarations[0]?.dauRef || ''}
+                  onChange={(e) => setSelectedAsycudaDau(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 font-mono text-[11px]"
+                >
+                  {declarations.map((d) => (
+                    <option key={d.id} value={d.dauRef}>
+                      {d.dauRef} · {d.officeCode} ({d.regime})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = selectedAsycudaDau || declarations[0]?.dauRef;
+                    if (!target) return;
+                    const res = await syncDeclarationAsycuda(target, 'OUTBOUND');
+                    if (res?.xmlPayload) setPreviewXml(res.xmlPayload);
+                  }}
+                  className="w-full py-2 px-3 rounded bg-sovereign-800 hover:bg-sovereign-900 text-white font-semibold"
+                >
+                  Exporter &amp; Pousser XML ASYCUDAWorld
+                </button>
+              </div>
+
+              {/* 2. CAMCIS Cameroon Transit Exchange */}
+              <div className="rounded-lg border border-sovereign-200 bg-sovereign-50/50 p-3.5 space-y-2.5">
+                <div className="font-bold text-sovereign-900">2. Échange Transit CAMCIS (Douanes Cameroun)</div>
+                <p className="text-[11px] text-slate-600">
+                  Réception des manifestes T1 Douala → Garoua-Boulaï → Beloko et rapprochement automatique avec le BESC.
+                </p>
+                <select
+                  value={selectedCamcisRef || bescs[0]?.bescNumber || 'BESC-2026-CMDOU-004192'}
+                  onChange={(e) => setSelectedCamcisRef(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 font-mono text-[11px]"
+                >
+                  {bescs.map((b) => (
+                    <option key={b.id} value={b.bescNumber}>
+                      {b.bescNumber} ({b.portOfLoading} → {b.entryOffice})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ref = selectedCamcisRef || bescs[0]?.bescNumber || 'BESC-2026-CMDOU-004192';
+                    const res = await syncCamcisTransit(ref);
+                    if (res?.xmlPayload) setPreviewXml(res.xmlPayload);
+                  }}
+                  className="w-full py-2 px-3 rounded bg-gold-600 hover:bg-gold-700 text-white font-semibold"
+                >
+                  Synchroniser Manifeste T1 CAMCIS
+                </button>
+              </div>
+
+              {/* 3. F-09 Origin Authority Transit Acquittal */}
+              <div className="rounded-lg border border-sovereign-200 bg-sovereign-50/50 p-3.5 space-y-2.5">
+                <div className="font-bold text-sovereign-900">3. Apurement Autorité d’Origine (CAMCIS / Congo)</div>
+                <p className="text-[11px] text-slate-600">
+                  Envoi d’un avis d’arrivée signé Ed25519 à l’autorité exportatrice (Douala / Pointe-Noire) pour libérer la caution transit.
+                </p>
+                <div className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+                  {transitAcquittals.length} apurement(s) signé(s) transmis
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ref = selectedCamcisRef || bescs[0]?.bescNumber || 'BESC-2026-CMDOU-004192';
+                    await dispatchOriginAcquittal({ bescNumber: ref, borderOffice: 'CFBEL' });
+                  }}
+                  className="w-full py-2 px-3 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
+                >
+                  Transmettre Avis d’Apurement Signé
+                </button>
+              </div>
+            </div>
+
+            {previewXml && (
+              <div className="px-4 pb-4">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-condensed uppercase text-[10px] font-bold text-slate-500">
+                    Aperçu Flux XML / EDI Échangé
+                  </span>
+                  <button onClick={() => setPreviewXml('')} className="text-[11px] text-slate-500 hover:text-slate-800">
+                    Fermer
+                  </button>
+                </div>
+                <pre className="bg-sovereign-950 text-emerald-200 rounded-lg p-3 text-[10.5px] font-mono overflow-x-auto max-h-48">
+                  {previewXml}
+                </pre>
+              </div>
+            )}
+
+            {/* Recent Interop & Acquittal Exchanges */}
+            <div className="border-t border-slate-100 overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#F6F8FA] border-b border-slate-200 font-condensed text-[11px] uppercase text-slate-500">
+                    <th className="py-2 px-4">Système Partenaire</th>
+                    <th className="py-2 px-4">Message / Sens</th>
+                    <th className="py-2 px-4">Référence &amp; Corrélation</th>
+                    <th className="py-2 px-4">Résumé</th>
+                    <th className="py-2 px-4">Statut</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {interopLogs.slice(0, 8).map((log) => (
+                    <tr key={log.id} className="hover:bg-sovereign-50/40">
+                      <td className="py-2.5 px-4 font-bold text-sovereign-900">{log.partnerSystem}</td>
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600">
+                        {log.messageType} · {log.direction}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-[11px]">
+                        <div className="text-sovereign-900 font-semibold">{log.referenceId}</div>
+                        <div className="text-[10px] text-slate-400">{log.correlationId}</div>
+                      </td>
+                      <td className="py-2.5 px-4 text-[11px] text-slate-600">{log.summary}</td>
+                      <td className="py-2.5 px-4">
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-[10px] font-bold">
+                          {log.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className="bg-white rounded-lg shadow-native overflow-hidden">
             <div className="px-5 py-3.5 bg-sovereign-900 text-white flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-bold text-sm">

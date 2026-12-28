@@ -10,7 +10,16 @@ import { TablePagination, TableToolbar, useTableState } from '../components/Tabl
 import { RowActionsMenu } from '../components/RowActionsMenu';
 
 export const BescScreen: React.FC = () => {
-  const { bescs, createBesc, updateBesc, deleteBesc, setScreen } = useApp();
+  const { bescs, createBesc, updateBesc, validateBescDocGate, deleteBesc, setScreen, role } = useApp();
+  const [gateNotes, setGateNotes] = useState('');
+  const [checkedDocs, setCheckedDocs] = useState<string[]>([
+    'FACTURE_COMMERCIALE',
+    'CONNAISSEMENT_BL',
+    'LISTE_COLISAGE',
+    'CERTIFICAT_ORIGINE',
+  ]);
+  const canReviewDocGate =
+    role === 'CARRIER_MANDATAIRE' || role === 'CUSTOMS_OFFICER' || role === 'SUPERVISOR_PCA' || role === 'SYSTEM_ADMIN';
   const [selected, setSelected] = useState<BescRecord | null>(bescs[0] ?? null);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -323,6 +332,122 @@ export const BescScreen: React.FC = () => {
                     <div className="text-[10px] font-condensed uppercase font-bold text-slate-500">Redevance BESC (NUP)</div>
                     <div className="font-mono font-semibold text-emerald-700">{formatXaf(active.levyXaf)} (Payé)</div>
                   </div>
+                </div>
+
+                {/* F-11: OGEFREM-Style Validate-Before-Loading Document Gate */}
+                <div className="rounded-lg border border-sovereign-200 bg-sovereign-50/60 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-sovereign-900">
+                      Porte Documentaire Pré-Chargement (Séquence OGEFREM / CCC)
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                        active.docGateStatus === 'APPROVED_FOR_LOADING'
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          : active.docGateStatus === 'REJECTED_DOCS'
+                          ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                          : 'bg-amber-100 text-amber-900 border border-amber-300'
+                      }`}
+                    >
+                      {active.docGateStatus === 'APPROVED_FOR_LOADING'
+                        ? 'CHARGEMENT AUTORISÉ'
+                        : active.docGateStatus === 'REJECTED_DOCS'
+                        ? 'DOCUMENTS REJETÉS'
+                        : 'VALIDATION DOCS REQUISE'}
+                    </span>
+                  </div>
+
+                  {/* 3-Step Visual Sequence */}
+                  <div className="grid grid-cols-3 gap-1.5 text-[10px] font-semibold text-center">
+                    <div className="rounded px-2 py-1.5 bg-emerald-100 text-emerald-900 border border-emerald-200">
+                      1. Déclaration en ligne ✓
+                    </div>
+                    <div
+                      className={`rounded px-2 py-1.5 border ${
+                        active.docGateStatus === 'APPROVED_FOR_LOADING'
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-200'
+                          : active.docGateStatus === 'REJECTED_DOCS'
+                          ? 'bg-rose-100 text-rose-900 border-rose-200'
+                          : 'bg-amber-100 text-amber-900 border-amber-300'
+                      }`}
+                    >
+                      2. Validation documents
+                    </div>
+                    <div
+                      className={`rounded px-2 py-1.5 border ${
+                        active.docGateStatus === 'APPROVED_FOR_LOADING'
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-200'
+                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      3. Chargement &amp; QR
+                    </div>
+                  </div>
+
+                  {active.docGateNotes && (
+                    <div className="text-[11px] text-slate-600 bg-white rounded border border-slate-200 px-2.5 py-1.5">
+                      {active.docGateNotes}
+                      {active.docGateReviewer && (
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          Contrôlé par {active.docGateReviewer} · {active.docGateReviewedAt}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {canReviewDocGate && active.docGateStatus !== 'APPROVED_FOR_LOADING' && (
+                    <div className="space-y-2 pt-1 border-t border-sovereign-200/70">
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                        {[
+                          { id: 'FACTURE_COMMERCIALE', label: 'Facture Commerciale' },
+                          { id: 'CONNAISSEMENT_BL', label: 'Connaissement (B/L / CMR)' },
+                          { id: 'LISTE_COLISAGE', label: 'Liste de Colisage' },
+                          { id: 'CERTIFICAT_ORIGINE', label: 'Certificat d’Origine' },
+                        ].map((docItem) => (
+                          <label key={docItem.id} className="flex items-center gap-1.5 bg-white px-2 py-1 rounded border border-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checkedDocs.includes(docItem.id)}
+                              onChange={(e) =>
+                                setCheckedDocs((prev) =>
+                                  e.target.checked ? [...prev, docItem.id] : prev.filter((x) => x !== docItem.id)
+                                )
+                              }
+                            />
+                            <span>{docItem.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <input
+                        value={gateNotes}
+                        onChange={(e) => setGateNotes(e.target.value)}
+                        placeholder="Observations de contrôle documentaire pré-chargement…"
+                        className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-[11px]"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await validateBescDocGate(active.id, 'APPROVE', checkedDocs, gateNotes);
+                            setGateNotes('');
+                          }}
+                          className="flex-1 py-1.5 px-3 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-[11px]"
+                        >
+                          Valider &amp; Autoriser le Chargement
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await validateBescDocGate(active.id, 'REJECT', checkedDocs, gateNotes || 'Pièces incomplètes — chargement bloqué.');
+                            setGateNotes('');
+                          }}
+                          className="py-1.5 px-3 rounded bg-rose-700 hover:bg-rose-800 text-white font-semibold text-[11px]"
+                        >
+                          Rejeter
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">

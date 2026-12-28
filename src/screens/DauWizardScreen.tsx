@@ -35,11 +35,11 @@ interface DraftLineItem {
 }
 
 export const DauWizardScreen: React.FC = () => {
-  const { offices, bescs, tariffs, exemptions, submitNewDau, setScreen, lang } = useApp();
+  const { offices, bescs, tariffs, exemptions, mandates, role, currentUser, submitNewDau, setScreen, lang } = useApp();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
 
-  const openBescs = bescs.filter((b) => b.status === 'VALIDATED' || b.status === 'PARTIALLY_CONSUMED');
-  const [selectedBescNo, setSelectedBescNo] = useState<string>('BESC-2026-CMDOU-004192');
+  const openBescs = bescs.filter((b) => b.status === 'VALIDATED' || b.status === 'PARTIALLY_CONSUMED' || b.docGateStatus === 'DOC_VALIDATION_PENDING');
+  const [selectedBescNo, setSelectedBescNo] = useState<string>(bescs[0]?.bescNumber ?? 'BESC-2026-CMDOU-004192');
   const [officeCode, setOfficeCode] = useState<string>('CFBEL');
   const [regime, setRegime] = useState<DauDeclaration['regime']>('IM4');
   const [incoterm, setIncoterm] = useState<IncotermCode>('CIF');
@@ -51,6 +51,18 @@ export const DauWizardScreen: React.FC = () => {
   const [includeCac, setIncludeCac] = useState<boolean>(false);
   const [includeScannerFee, setIncludeScannerFee] = useState<boolean>(true);
   const [pkiPin, setPkiPin] = useState<string>('••••••');
+
+  // F-01: Broker Active Mandate Perimeter Enforcement (checked client-side AND enforced server-side)
+  const brokerLicense = currentUser?.entityCode || 'CDA-RCA-2026-014';
+  const activeBrokerMandates = mandates.filter(
+    (m) => m.status === 'ACTIVE' && m.brokerLicense.toUpperCase() === brokerLicense.toUpperCase()
+  );
+  const matchingMandate = activeBrokerMandates.find(
+    (m) =>
+      m.importerNiu.toUpperCase() === importerNiu.trim().toUpperCase() &&
+      (m.allowedRegimes.length === 0 || m.allowedRegimes.includes(regime))
+  );
+  const mandateViolation = role === 'BROKER_CDA' && !matchingMandate;
 
   const [draftItems, setDraftItems] = useState<DraftLineItem[]>([
     {
@@ -67,6 +79,7 @@ export const DauWizardScreen: React.FC = () => {
   ]);
 
   const activeBesc = bescs.find((b) => b.bescNumber === selectedBescNo);
+  const bescGateBlocked = Boolean(activeBesc && activeBesc.docGateStatus && activeBesc.docGateStatus !== 'APPROVED_FOR_LOADING');
   const isExempt = regime === 'EXO-UN' || Boolean(exemptionRef);
 
   const handleAutoFillBesc = (bescNo: string) => {
@@ -542,6 +555,29 @@ export const DauWizardScreen: React.FC = () => {
             </div>
           )}
 
+          {(mandateViolation || bescGateBlocked) && (
+            <div className="rounded-lg border-2 border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                {mandateViolation && (
+                  <div>
+                    <strong>Périmètre du mandat appliqué :</strong> Aucun mandat actif pour l’importateur{' '}
+                    <span className="font-mono font-bold">{importerNiu || '—'}</span> (régime{' '}
+                    <span className="font-mono font-bold">{regime}</span>) sous l’agrément{' '}
+                    <span className="font-mono font-bold">{brokerLicense}</span>. Le dépôt DAU est strictement refusé côté serveur.
+                  </div>
+                )}
+                {bescGateBlocked && (
+                  <div>
+                    <strong>Porte documentaire OGEFREM pré-chargement :</strong> Le BESC{' '}
+                    <span className="font-mono font-bold">{activeBesc?.bescNumber}</span> est en statut{' '}
+                    <span className="font-mono font-bold">{activeBesc?.docGateStatus}</span>. Les documents pré-chargement doivent être validés avant le dépôt DAU.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between">
             <button disabled={step === 1} onClick={() => setStep((s) => Math.max(1, s - 1) as 1 | 2 | 3 | 4)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[#CFD9E3] bg-white text-xs font-medium disabled:opacity-40">
               <ArrowLeft className="w-3.5 h-3.5" /> Précédent
@@ -551,8 +587,12 @@ export const DauWizardScreen: React.FC = () => {
                 Étape suivante <ArrowRight className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <button onClick={handleSubmit} className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shadow-sm">
-                <Lock className="w-3.5 h-3.5" /> Signer PKI &amp; Enregistrer la DAU
+              <button
+                onClick={handleSubmit}
+                disabled={mandateViolation || bescGateBlocked}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-md bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm"
+              >
+                <Lock className="w-3.5 h-3.5" /> Signer &amp; Enregistrer la DAU
               </button>
             )}
           </div>

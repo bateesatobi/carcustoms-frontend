@@ -38,19 +38,20 @@ import { ROLE_DEFINITIONS } from '../config/rbac';
 import { Language, ScreenId } from '../types';
 import { CommandPalette } from './CommandPalette';
 import { TranslatedRegion } from './TranslatedRegion';
+import { CarFlag } from './CarFlag';
 
-/** Mini Sovereign Star & Shield Emblem matching the national portal crest */
+/** Mini Sovereign Star & Shield Emblem matching the national portal crest (Avocado Green & Gold) */
 const MiniSovereignCrest: React.FC = () => (
   <svg viewBox="0 0 40 40" className="w-8 h-8 shrink-0" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <path
       d="M20 2.5L34 8V19.2C34 28.1 28.1 34.8 20 37.5C11.9 34.8 6 28.1 6 19.2V8L20 2.5Z"
-      fill="#081C36"
+      fill="#122614"
       stroke="#C89B3C"
       strokeWidth="1.6"
     />
     <path
       d="M20 11L21.9 16.3L27.5 16.5L23.1 19.9L24.7 25.3L20 22.1L15.3 25.3L16.9 19.9L12.5 16.5L18.1 16.3L20 11Z"
-      fill="#C89B3C"
+      fill="#DFB654"
     />
   </svg>
 );
@@ -185,13 +186,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           />
         )}
 
-        {/* Sovereign Institutional Left Navigation Rail (Fixed Desktop + Slide-Over Mobile Drawer) */}
+        {/* Sovereign Institutional Left Navigation Rail (Avocado Green & Gold) */}
         <aside
           className={`${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           } fixed lg:static inset-y-0 left-0 z-50 ${
             collapsed ? 'w-[272px] lg:w-[72px]' : 'w-[272px]'
-          } h-full bg-gradient-to-b from-[#051428] via-[#09203E] to-[#0B2648] text-slate-200 flex flex-col shrink-0 transition-all duration-200 border-r border-white/[0.08] shadow-xl shadow-sovereign-950/20 select-none`}
+          } h-full bg-gradient-to-b from-[#0E1E10] via-[#1B3B1E] to-[#234926] text-emerald-50 flex flex-col shrink-0 transition-all duration-200 border-r border-white/[0.08] shadow-xl shadow-sovereign-950/25 select-none`}
         >
           {/* Institutional Brand Crest Header */}
           <div className={`h-16 shrink-0 ${collapsed ? 'px-4 lg:px-2 justify-between lg:justify-center' : 'px-4 justify-between'} flex items-center border-b border-white/[0.08]`}>
@@ -200,15 +201,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setScreen(defaultScreen);
                 setMobileMenuOpen(false);
               }}
-              className="flex items-center gap-3 min-w-0 text-left group"
+              className="flex items-center gap-2.5 min-w-0 text-left group"
               title={t.appName}
             >
               <MiniSovereignCrest />
               <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
-                <div className="font-condensed font-bold text-[16px] text-white tracking-wide leading-tight truncate">
-                  {t.appName}
+                <div className="flex items-center gap-1.5 font-condensed font-bold text-[16px] text-white tracking-wide leading-tight truncate">
+                  <span>{t.appName}</span>
+                  <CarFlag size="sm" className="w-5 h-3.5" />
                 </div>
-                <div className="text-[10.5px] text-slate-400 truncate mt-0.5">
+                <div className="text-[10.5px] text-emerald-200/75 truncate mt-0.5">
                   {tr(lang, 'Douanes Centrafricaines', 'Central African Customs', 'Duâne tî Bêafrika')}
                 </div>
               </div>
@@ -310,7 +312,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </nav>
 
           {/* Anchored Institutional Controls, Account & Status Footer */}
-          <div className="shrink-0 border-t border-white/[0.08] bg-[#041020]/75">
+          <div className="shrink-0 border-t border-white/[0.08] bg-[#0D1C0F]/85">
             {collapsed && (
               <div className="hidden lg:flex py-3 flex-col items-center gap-2.5">
                 <button

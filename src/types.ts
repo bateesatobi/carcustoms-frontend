@@ -85,6 +85,40 @@ export interface AuthSessionUser {
   role: WorkspaceRole;
   organization: string;
   authMethod?: string;
+  mustChangePassword?: boolean;
+  mfaEnabled?: boolean;
+  entityCode?: string;
+}
+
+export interface TransitAcquittal {
+  id: string;
+  trackingId: string;
+  bescNumber: string;
+  dauRef: string;
+  originAuthority: string;
+  originCountry: string;
+  borderOffice: string;
+  status: string;
+  messageRef: string;
+  payloadJson?: Record<string, unknown>;
+  ed25519Sig: string;
+  hsmKeyId: string;
+  dispatchedBy: string;
+  dispatchedAt: string;
+}
+
+export interface AsycudaInteropLog {
+  id: string;
+  partnerSystem: string;
+  direction: string;
+  messageType: string;
+  referenceId: string;
+  correlationId: string;
+  status: string;
+  xmlPayload?: string;
+  summary: string;
+  initiatedBy: string;
+  createdAt: string;
 }
 
 export type AuthView = 'landing' | 'login' | 'app';
@@ -108,9 +142,12 @@ export interface SystemUserAccount {
   fullName: string;
   role: WorkspaceRole;
   organization: string;
-  authMethod: 'FIDO2 + Geofence' | 'OIDC + X.509 PKI' | 'OIDC + MFA' | 'mTLS API';
+  authMethod: string;
   status: 'ACTIVE' | 'SUSPENDED';
   lastLogin: string;
+  mustChangePassword?: boolean;
+  mfaEnabled?: boolean;
+  entityCode?: string;
 }
 
 export interface ApiPartnerCert {
@@ -235,6 +272,12 @@ export interface BescRecord {
   issuedAt: string;
   version: number;
   qrToken: string;
+  hsmKeyId?: string;
+  docGateStatus?: 'DOC_VALIDATION_PENDING' | 'APPROVED_FOR_LOADING' | 'REJECTED_DOCS' | string;
+  docGateDocs?: string[];
+  docGateReviewer?: string;
+  docGateNotes?: string;
+  docGateReviewedAt?: string;
 }
 
 export interface ConsignmentTrack {

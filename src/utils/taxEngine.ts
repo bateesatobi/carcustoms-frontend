@@ -22,6 +22,112 @@ export function formatNumber(val: number, decimals = 0): string {
   return decPart ? `${formattedInt},${decPart}` : formattedInt;
 }
 
+export const MAX_SIMULATOR_AMOUNT = 100_000_000_000;
+
+export interface TaxInputValidation {
+  valid: boolean;
+  errors: string[];
+}
+
+/**
+ * F-04: Strict input validation with sane bounds — never computes duties on negative,
+ * zero/empty invoice, NaN, Infinity, or out-of-range figures.
+ */
+export function validateTaxSimulatorInputs(params: {
+  invoiceAmount: number;
+  freightAmount: number;
+  insuranceAmount: number;
+  otherAdjustments?: number;
+  penaltyXaf?: number;
+}): TaxInputValidation {
+  const errors: string[] = [];
+  const checkFinite = (n: number) => typeof n === 'number' && Number.isFinite(n);
+
+  if (!checkFinite(params.invoiceAmount) || params.invoiceAmount <= 0) {
+    errors.push('INVOICE_MUST_BE_POSITIVE');
+  } else if (params.invoiceAmount > MAX_SIMULATOR_AMOUNT) {
+    errors.push('INVOICE_EXCEEDS_LIMIT');
+  }
+  if (!checkFinite(params.freightAmount) || params.freightAmount < 0) {
+    errors.push('FREIGHT_NEGATIVE');
+  } else if (params.freightAmount > MAX_SIMULATOR_AMOUNT) {
+    errors.push('FREIGHT_EXCEEDS_LIMIT');
+  }
+  if (!checkFinite(params.insuranceAmount) || params.insuranceAmount < 0) {
+    errors.push('INSURANCE_NEGATIVE');
+  } else if (params.insuranceAmount > MAX_SIMULATOR_AMOUNT) {
+    errors.push('INSURANCE_EXCEEDS_LIMIT');
+  }
+  const adj = params.otherAdjustments ?? 0;
+  if (!checkFinite(adj) || adj < 0) {
+    errors.push('ADJUSTMENTS_NEGATIVE');
+  } else if (adj > MAX_SIMULATOR_AMOUNT) {
+    errors.push('ADJUSTMENTS_EXCEEDS_LIMIT');
+  }
+  const pen = params.penaltyXaf ?? 0;
+  if (!checkFinite(pen) || pen < 0) {
+    errors.push('PENALTY_NEGATIVE');
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Statutory Legal References for CAR Customs, Code Général des Impôts (2017, màj 2022 — Refworld 149688),
+ * CEMAC Customs Code, and OHADA / BEAC Investment & FX Framework (UGGC Africa).
+ */
+export const CAR_STATUTORY_LAWS = [
+  {
+    code: 'CGI-2022-L2-TVA',
+    source: 'Code Général des Impôts RCA (màj 2022 · Livre II)',
+    titleFr: 'Taxe sur la Valeur Ajoutée (TVA) à l’importation — 19 %',
+    titleEn: 'Import Value Added Tax (VAT) — 19%',
+    summaryFr:
+      'Taux normal 19 % exigible au cordon douanier avant enlèvement (seuil d’assujettissement CA 30 000 000 XAF). Exonérations strictement limitées aux régimes suspensifs, conventions diplomatiques/ONU et paiements différés industriels visés DGID/MFB.',
+    summaryEn:
+      'Standard 19% rate due at the customs border prior to release (annual turnover registration threshold: 30,000,000 XAF). Exemptions strictly scoped to suspensive regimes, UN/diplomatic conventions, and DGID/MFB-approved industrial deferrals.',
+  },
+  {
+    code: 'CGI-2022-L2-DA',
+    source: 'Code Général des Impôts RCA (màj 2022 · Livre II) & CEMAC',
+    titleFr: 'Droits d’Accises (DA) & Minimum de Perception',
+    titleEn: 'Excise Duties (DA) & Minimum Perception Floor',
+    summaryFr:
+      'Frappe boissons alcoolisées, tabacs, cosmétiques et véhicules de luxe sur la base CAF + DD (taux ad valorem ≥ 25 % pour tabacs/alcools), couplé au minimum de perception forfaitaire garanti par la Loi de Finances.',
+    summaryEn:
+      'Applies to alcoholic beverages, tobacco, cosmetics, and luxury vehicles on CAF + DD base (ad valorem ≥ 25% on tobacco/alcohol), backed by statutory Finance Law minimum perception floors.',
+  },
+  {
+    code: 'CGI-2022-L1-IS',
+    source: 'Code Général des Impôts RCA (màj 2022 · Livre I)',
+    titleFr: 'Précompte IS / ASDI à l’importation & Impôt sur les Sociétés',
+    titleEn: 'Import Income Tax Advance (Précompte IS) & CIT',
+    summaryFr:
+      'IS standard 30 % (20 % secteur agricole). Précompte IS liquidé au cordon douanier ou au GCT sur la valeur en douane majorée de tous droits et taxes hors TVA : 3 % (NIU au régime du réel) ou 5 % (IGU / occasionnel).',
+    summaryEn:
+      'Standard CIT 30% (20% agriculture). Import advance tax liquidated at customs on CAF + all duties excluding VAT: 3% for registered NIU taxpayers (régime du réel) or 5% for occasional / IGU importers.',
+  },
+  {
+    code: 'CEMAC-TEC-TCI',
+    source: 'Code des Douanes CEMAC · Tarif Extérieur Commun',
+    titleFr: 'Droits de Douane (TEC), TCI (1 %), CCI (0,4 %), OHADA (0,05 %) & RI (1 %)',
+    titleEn: 'CEMAC External Tariff (TEC), TCI (1%), CCI (0.4%), OHADA (0.05%) & RI (1%)',
+    summaryFr:
+      'Tranches TEC 0 / 5 / 10 / 20 / 30 % (0 % origine CEMAC agréée). Taxes communautaires liquidées sur CAF : TCI CEMAC 1 %, CCI CEEAC 0,4 %, Prélèvement OHADA 0,05 %, Redevance Informatique/Statistique 1 % et Centimes Additionnels (10 % de la TVA).',
+    summaryEn:
+      'TEC brackets 0 / 5 / 10 / 20 / 30% (0% certified CEMAC origin). Community levies on CAF: CEMAC TCI 1%, CEEAC CCI 0.4%, OHADA 0.05%, IT/Statistical Fee 1%, plus Municipal CAC (10% of VAT).',
+  },
+  {
+    code: 'OHADA-BEAC-FX',
+    source: 'Actes Uniformes OHADA & Règlement Changes BEAC (UGGC Africa)',
+    titleFr: 'Conformité OHADA (RCCM, SA/SAS, CCJA) & Rapatriement Devises BEAC',
+    titleEn: 'OHADA Business Law (RCCM, SA/SAS, CCJA) & BEAC FX Compliance',
+    summaryFr:
+      'Immatriculation RCCM & SYSCOHADA obligatoire (SA capital min. 10 000 000 XAF ; SAS capital libre ; arbitrage CCJA). Domiciliation bancaire et traçabilité BEAC (1 EUR = 655,957 XAF) requises pour importations, exportations (bois FLEGT, diamants Kimberley, or) et rapatriement de fonds.',
+    summaryEn:
+      'Mandatory RCCM & SYSCOHADA compliance (SA min capital 10,000,000 XAF; SAS flexible capital; CCJA arbitration). Bank domiciliation and traceable BEAC FX compliance (1 EUR = 655.957 XAF) required for imports, exports (FLEGT timber, Kimberley diamonds, gold) and capital repatriation.',
+  },
+];
+
 /**
  * Computes statutory Customs Value (CAF / CIF in XAF) from Incoterms & BEAC exchange rate.
  * Under CEMAC Customs Code, CIF/CAF always includes FOB + International Freight + Insurance up to entry.
@@ -42,10 +148,17 @@ export function computeCustomsCafXaf(params: {
   cafXaf: number;
 } {
   const rate = params.ratesOverride?.[params.currency] ?? BEAC_RATES[params.currency] ?? 1;
-  const adj = params.otherAdjustments ?? 0;
+  const inv = Number.isFinite(params.invoiceAmount) && params.invoiceAmount > 0 ? Math.min(params.invoiceAmount, MAX_SIMULATOR_AMOUNT) : 0;
+  const frt = Number.isFinite(params.freightAmount) && params.freightAmount >= 0 ? Math.min(params.freightAmount, MAX_SIMULATOR_AMOUNT) : 0;
+  const insAmt = Number.isFinite(params.insuranceAmount) && params.insuranceAmount >= 0 ? Math.min(params.insuranceAmount, MAX_SIMULATOR_AMOUNT) : 0;
+  const adj = Number.isFinite(params.otherAdjustments ?? 0) && (params.otherAdjustments ?? 0) >= 0 ? Math.min(params.otherAdjustments ?? 0, MAX_SIMULATOR_AMOUNT) : 0;
+
+  if (inv <= 0) {
+    return { rate, fobXaf: 0, freightXaf: 0, insuranceXaf: 0, cafXaf: 0 };
+  }
 
   if (params.incoterm === 'CIF') {
-    const caf = Math.round((params.invoiceAmount + adj) * rate);
+    const caf = Math.round((inv + adj) * rate);
     return {
       rate,
       fobXaf: Math.round(caf * 0.88),
@@ -55,8 +168,8 @@ export function computeCustomsCafXaf(params: {
     };
   }
   if (params.incoterm === 'CFR') {
-    const ins = Math.round(params.insuranceAmount * rate);
-    const base = Math.round((params.invoiceAmount + adj) * rate);
+    const ins = Math.round(insAmt * rate);
+    const base = Math.round((inv + adj) * rate);
     return {
       rate,
       fobXaf: Math.round(base * 0.9),
@@ -66,9 +179,9 @@ export function computeCustomsCafXaf(params: {
     };
   }
   // FOB or EXW -> add freight + insurance + ex-works inland transport adjustments
-  const fobXaf = Math.round((params.invoiceAmount + adj) * rate);
-  const freightXaf = Math.round(params.freightAmount * rate);
-  const insuranceXaf = Math.round(params.insuranceAmount * rate);
+  const fobXaf = Math.round((inv + adj) * rate);
+  const freightXaf = Math.round(frt * rate);
+  const insuranceXaf = Math.round(insAmt * rate);
   return {
     rate,
     fobXaf,
@@ -125,6 +238,16 @@ export function calculateCemacTaxes(params: {
 
   const effPref: OriginPreference = preference ?? (isCemacOrigin ? 'CEMAC' : 'GENERAL');
   const lines: TaxBreakdownLine[] = [];
+
+  // F-04 Guard: never compute taxes on zero, negative, or non-finite CAF values
+  if (!Number.isFinite(cifXaf) || cifXaf <= 0) {
+    return {
+      lines: [],
+      totalPayableXaf: 0,
+      totalExemptedXaf: 0,
+      treasurySplit: { dgddiXaf: 0, cemacTciXaf: 0, ceeacOhadaXaf: 0, dgidIsXaf: 0, cccBarcXaf: 0 },
+    };
+  }
 
   // Export Regime (EX1) — Controlled commodities (Timber, Diamonds, Gold)
   if (regime === 'EX1') {

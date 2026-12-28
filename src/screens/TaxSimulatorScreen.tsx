@@ -3,7 +3,7 @@ import { Calculator, CheckCircle2, Globe2, Info, Printer, RefreshCw } from 'luci
 import { useApp } from '../store/AppContext';
 import { goApi } from '../api/goClient';
 import { IncotermCode, OriginPreference, WtoValuationMethod } from '../types';
-import { BEAC_RATES, calculateCemacTaxes, computeCustomsCafXaf, formatXaf } from '../utils/taxEngine';
+import { BEAC_RATES, calculateCemacTaxes, computeCustomsCafXaf, formatXaf, validateTaxSimulatorInputs } from '../utils/taxEngine';
 
 export const TaxSimulatorScreen: React.FC = () => {
   const { tariffs, pushToast, lang } = useApp();
@@ -46,24 +46,29 @@ export const TaxSimulatorScreen: React.FC = () => {
 
   const effectiveRate = liveFx?.ratesFloat?.[currency] ?? BEAC_RATES[currency] ?? 1;
 
+  const inputCheck = useMemo(
+    () =>
+      validateTaxSimulatorInputs({
+        invoiceAmount: invoiceAmt,
+        freightAmount: incoterm === 'CIF' || incoterm === 'CFR' ? 0 : freightAmt,
+        insuranceAmount: incoterm === 'CIF' ? 0 : insuranceAmt,
+      }),
+    [invoiceAmt, freightAmt, insuranceAmt, incoterm]
+  );
+
   const caf = useMemo(() => {
-    const base = computeCustomsCafXaf({
+    if (!inputCheck.valid) {
+      return { rate: effectiveRate, fobXaf: 0, freightXaf: 0, insuranceXaf: 0, cafXaf: 0 };
+    }
+    return computeCustomsCafXaf({
       incoterm,
       currency,
       invoiceAmount: invoiceAmt,
       freightAmount: freightAmt,
       insuranceAmount: insuranceAmt,
+      ratesOverride: liveFx?.ratesFloat ?? BEAC_RATES,
     });
-    if (!liveFx?.ratesFloat?.[currency]) return base;
-    const addFreight = incoterm === 'FOB' || incoterm === 'EXW' ? freightAmt : 0;
-    const addInsurance = incoterm === 'FOB' || incoterm === 'EXW' || incoterm === 'CFR' ? insuranceAmt : 0;
-    const totalForeign = invoiceAmt + addFreight + addInsurance;
-    return {
-      ...base,
-      beacRate: effectiveRate,
-      cafXaf: Math.round(totalForeign * effectiveRate),
-    };
-  }, [incoterm, currency, invoiceAmt, freightAmt, insuranceAmt, liveFx, effectiveRate]);
+  }, [inputCheck.valid, incoterm, currency, invoiceAmt, freightAmt, insuranceAmt, liveFx, effectiveRate]);
 
   const calc = useMemo(
     () =>
@@ -214,7 +219,7 @@ export const TaxSimulatorScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Monetary Inputs */}
+          {/* Monetary Inputs (F-04: Validated bounds) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
             <div>
               <label className="block text-[10px] font-bold text-slate-500">Devise BEAC</label>
@@ -234,32 +239,47 @@ export const TaxSimulatorScreen: React.FC = () => {
               <label className="block text-[10px] font-bold text-slate-500">Montant Facture</label>
               <input
                 type="number"
-                value={invoiceAmt}
-                onChange={(e) => setInvoiceAmt(Number(e.target.value))}
-                className="mt-1 w-full font-mono font-bold border border-slate-300 rounded px-2 py-1.5 bg-white"
+                min={1}
+                value={Number.isNaN(invoiceAmt) ? '' : invoiceAmt}
+                onChange={(e) => setInvoiceAmt(e.target.value === '' ? NaN : Number(e.target.value))}
+                className={`mt-1 w-full font-mono font-bold border rounded px-2 py-1.5 bg-white ${
+                  !Number.isFinite(invoiceAmt) || invoiceAmt <= 0 ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
+                }`}
               />
             </div>
             <div>
               <label className="block text-[10px] font-bold text-slate-500">Fret ({currency})</label>
               <input
                 type="number"
+                min={0}
                 disabled={incoterm === 'CIF' || incoterm === 'CFR'}
-                value={freightAmt}
-                onChange={(e) => setFreightAmt(Number(e.target.value))}
-                className="mt-1 w-full font-mono font-bold border border-slate-300 rounded px-2 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                value={Number.isNaN(freightAmt) ? '' : freightAmt}
+                onChange={(e) => setFreightAmt(e.target.value === '' ? 0 : Number(e.target.value))}
+                className={`mt-1 w-full font-mono font-bold border rounded px-2 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400 ${
+                  freightAmt < 0 ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
+                }`}
               />
             </div>
             <div>
               <label className="block text-[10px] font-bold text-slate-500">Assurance ({currency})</label>
               <input
                 type="number"
+                min={0}
                 disabled={incoterm === 'CIF'}
-                value={insuranceAmt}
-                onChange={(e) => setInsuranceAmt(Number(e.target.value))}
-                className="mt-1 w-full font-mono font-bold border border-slate-300 rounded px-2 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                value={Number.isNaN(insuranceAmt) ? '' : insuranceAmt}
+                onChange={(e) => setInsuranceAmt(e.target.value === '' ? 0 : Number(e.target.value))}
+                className={`mt-1 w-full font-mono font-bold border rounded px-2 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400 ${
+                  insuranceAmt < 0 ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
+                }`}
               />
             </div>
           </div>
+
+          {!inputCheck.valid && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] text-rose-900 font-medium">
+              Saisie fiscale invalide : le montant facture doit être strictement supérieur à 0 et les frais (fret, assurance) ne peuvent être négatifs ni dépasser les plafonds réglementaires.
+            </div>
+          )}
 
           {/* Statutory CAR Tax Options */}
           <div className="space-y-2 pt-1">

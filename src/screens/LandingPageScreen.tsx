@@ -14,6 +14,7 @@ import {
   QrCode,
   RotateCcw,
   Search,
+  Send,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -21,8 +22,10 @@ import { useApp } from '../store/AppContext';
 import { goApi } from '../api/goClient';
 import { tr } from '../i18n';
 import { IncotermCode, Language, OriginPreference } from '../types';
-import { BEAC_RATES, calculateCemacTaxes, computeCustomsCafXaf, formatXaf } from '../utils/taxEngine';
+import { BEAC_RATES, calculateCemacTaxes, computeCustomsCafXaf, formatXaf, validateTaxSimulatorInputs } from '../utils/taxEngine';
 import { QrGraphic } from '../components/QrGraphic';
+import { CarFlag } from '../components/CarFlag';
+import { tamperSignedJwtPayload, verifyEd25519JwtOffline, WebCryptoVerifyResult } from '../utils/webCryptoVerify';
 
 const COPY: Record<
   Language,
@@ -82,16 +85,21 @@ export const LandingPageScreen: React.FC = () => {
     lang,
     setLang,
     setAuthView,
-    bescs,
-    declarations,
     tracking,
     tariffs,
     edgeNodes,
+    jwks,
+    dispatchOriginAcquittal,
   } = useApp();
 
   const c = COPY[lang];
   const [tool, setTool] = useState<'QR' | 'TRACK'>('QR');
-  const [qrQuery, setQrQuery] = useState('BESC-2026-CMDOU-004192');
+  const [qrQuery, setQrQuery] = useState('');
+  const [sampleTokens, setSampleTokens] = useState<{ type: string; ref: string; token: string }[]>([]);
+  const [qrCryptoResult, setQrCryptoResult] = useState<WebCryptoVerifyResult | null>(null);
+  const [verifyingQr, setVerifyingQr] = useState(false);
+  const [acquittalReceipt, setAcquittalReceipt] = useState<string>('');
+  const [acquittalBusy, setAcquittalBusy] = useState(false);
   const [trackQuery, setTrackQuery] = useState('BESC-2026-CMDOU-004192');
 
   // Full Public CEMAC Tax Simulator state
@@ -117,19 +125,58 @@ export const LandingPageScreen: React.FC = () => {
         setLiveRates(res.data.ratesFloat);
       }
     });
+    void goApi.publicSummary().then((res) => {
+      if (active && res.ok && res.data?.sampleVerifyItems?.length) {
+        setSampleTokens(res.data.sampleVerifyItems);
+        setQrQuery((prev) => prev || res.data!.sampleVerifyItems[0].token);
+      }
+    });
     return () => {
       active = false;
     };
   }, []);
 
-  const matchedBesc = bescs.find((b) => b.bescNumber.toLowerCase() === qrQuery.trim().toLowerCase());
-  const matchedDau = declarations.find((d) => d.dauRef.toLowerCase() === qrQuery.trim().toLowerCase());
-  const matchedTrackForQr = tracking.find(
-    (t) =>
-      t.bescNumber.toLowerCase() === qrQuery.trim().toLowerCase() ||
-      (t.dauRef && t.dauRef.toLowerCase() === qrQuery.trim().toLowerCase())
-  );
-  const qrValid = Boolean(matchedBesc || matchedDau || matchedTrackForQr);
+  // F-02: Real cryptographic Ed25519 signature verification (WebCrypto offline + server fallback)
+  const runRealQrVerification = async (tokenToCheck: string) => {
+    const trimmed = tokenToCheck.trim();
+    setAcquittalReceipt('');
+    if (!trimmed) {
+      setQrCryptoResult(null);
+      return;
+    }
+    setVerifyingQr(true);
+    let res = await verifyEd25519JwtOffline(trimmed, jwks);
+    if (!res.valid && (res.reason?.includes('WEBCRYPTO') || res.reason?.includes('Unrecognized') || res.reason?.includes('not supported'))) {
+      const srv = await goApi.verifyQr(trimmed);
+      if (srv.ok && srv.data) {
+        const d = srv.data.data as Record<string, unknown> | undefined;
+        res = {
+          valid: srv.data.valid,
+          reason: srv.data.reason,
+          verifyMs: Number(((srv.data.verifyUs ?? 0) / 1000).toFixed(2)),
+          method: 'SERVER_ED25519_FALLBACK',
+          kid: jwks?.activeKid,
+          payload: d
+            ? {
+                type: String(d.type ?? ''),
+                ref: String(d.ref ?? ''),
+                besc: String(d.besc ?? ''),
+                niu: String(d.niu ?? ''),
+                office: String(d.office ?? 'CFBEL'),
+              }
+            : undefined,
+        };
+      }
+    }
+    setQrCryptoResult(res);
+    setVerifyingQr(false);
+  };
+
+  useEffect(() => {
+    if (qrQuery.trim()) {
+      void runRealQrVerification(qrQuery);
+    }
+  }, [qrQuery, jwks]);
 
   const matchedTrack = tracking.find(
     (t) =>
@@ -138,20 +185,34 @@ export const LandingPageScreen: React.FC = () => {
       t.trackingCode.toLowerCase().includes(trackQuery.trim().toLowerCase())
   );
 
+  // F-04: Strict Input Validation on Public CEMAC Tax Simulator
+  const simValidation = useMemo(
+    () =>
+      validateTaxSimulatorInputs({
+        invoiceAmount: estInvoice,
+        freightAmount: estIncoterm === 'CIF' || estIncoterm === 'CFR' ? 0 : estFreight,
+        insuranceAmount: estIncoterm === 'CIF' ? 0 : estInsurance,
+        otherAdjustments: estInland,
+      }),
+    [estInvoice, estFreight, estInsurance, estInland, estIncoterm]
+  );
+
   const estTariff = tariffs.find((t) => t.hsCode === estHs) ?? tariffs[0];
   const fxMap = liveRates ?? BEAC_RATES;
   const estCaf = useMemo(
     () =>
-      computeCustomsCafXaf({
-        incoterm: estIncoterm,
-        currency: estCurrency,
-        invoiceAmount: estInvoice,
-        freightAmount: estFreight,
-        insuranceAmount: estInsurance,
-        otherAdjustments: estInland,
-        ratesOverride: fxMap,
-      }),
-    [estIncoterm, estCurrency, estInvoice, estFreight, estInsurance, estInland, fxMap]
+      simValidation.valid
+        ? computeCustomsCafXaf({
+            incoterm: estIncoterm,
+            currency: estCurrency,
+            invoiceAmount: estInvoice,
+            freightAmount: estFreight,
+            insuranceAmount: estInsurance,
+            otherAdjustments: estInland,
+            ratesOverride: fxMap,
+          })
+        : { rate: fxMap[estCurrency] ?? 1, fobXaf: 0, freightXaf: 0, insuranceXaf: 0, cafXaf: 0 },
+    [simValidation.valid, estIncoterm, estCurrency, estInvoice, estFreight, estInsurance, estInland, fxMap]
   );
 
   const estTax = useMemo(
@@ -205,11 +266,11 @@ export const LandingPageScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F7FA] text-[#0F1E30]">
+    <div className="min-h-screen flex flex-col bg-[#F3F6F0] text-[#142616]">
       {/* =====================================================================
-          FULL-VIEWPORT (100dvh) SOVEREIGN HERO STAGE
+          FULL-VIEWPORT (100dvh) SOVEREIGN HERO — AVOCADO GREEN & SOVEREIGN GOLD
       ====================================================================== */}
-      <section className="relative min-h-[100dvh] flex flex-col justify-between overflow-hidden bg-gradient-to-b from-[#051224] via-[#0B2545] to-[#0F325C] text-white">
+      <section className="relative min-h-[100dvh] flex flex-col justify-between overflow-hidden bg-gradient-to-b from-[#0E1F10] via-[#1B3B1E] to-[#28532C] text-white">
         {/* Precision 3px CAR Sovereign Top Ribbon */}
         <div className="h-[3px] w-full car-ribbon shrink-0 relative z-20" />
 
@@ -228,22 +289,22 @@ export const LandingPageScreen: React.FC = () => {
           <path
             d="M -60 620 Q 420 260 880 410 T 1720 180"
             fill="none"
-            stroke="#C89B3C"
+            stroke="#DFB654"
             strokeWidth="1.6"
             strokeDasharray="6 7"
           />
-          <circle cx="420" cy="400" r="4" fill="#C89B3C" />
-          <circle cx="880" cy="410" r="5" fill="#10B981" />
-          <circle cx="1280" cy="295" r="4" fill="#38BDF8" />
+          <circle cx="420" cy="400" r="4" fill="#DFB654" />
+          <circle cx="880" cy="410" r="5" fill="#84CC16" />
+          <circle cx="1280" cy="295" r="4" fill="#F3D98B" />
         </svg>
 
-        {/* Soft Ambient Sovereign Radial Glows */}
+        {/* Soft Ambient Avocado & Sovereign Gold Radial Glows */}
         <div
           className="absolute top-[18%] left-1/2 -translate-x-1/2 w-[820px] h-[420px] rounded-full opacity-20 blur-3xl pointer-events-none"
-          style={{ background: 'radial-gradient(circle, #38BDF8 0%, transparent 70%)' }}
+          style={{ background: 'radial-gradient(circle, #6FA852 0%, transparent 70%)' }}
         />
         <div
-          className="absolute bottom-[12%] left-1/2 -translate-x-1/2 w-[520px] h-[220px] rounded-full opacity-15 blur-3xl pointer-events-none"
+          className="absolute bottom-[12%] left-1/2 -translate-x-1/2 w-[520px] h-[220px] rounded-full opacity-18 blur-3xl pointer-events-none"
           style={{ background: 'radial-gradient(circle, #C89B3C 0%, transparent 72%)' }}
         />
 
@@ -251,32 +312,30 @@ export const LandingPageScreen: React.FC = () => {
         <header className="relative z-20 w-full">
           <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 min-h-[80px] py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-white/[0.08] border border-gold-500/60 flex items-center justify-center backdrop-blur-sm shadow-inner">
-                <span className="font-condensed font-bold text-sm text-gold-500 tracking-wide">RCA</span>
-              </div>
+              <CarFlag size="md" />
               <div className="leading-tight">
                 <div className="font-condensed font-bold text-[18px] tracking-wide text-white">
-                  eDouanes <span className="text-gold-500">RCA</span>
+                  eDouanes <span className="text-gold-400">RCA</span>
                 </div>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-emerald-100/75">
                   {tr(lang, 'Douanes Centrafricaines', 'Central African Customs', 'Duâne tî Bêafrika')}
                 </div>
               </div>
             </div>
 
             <div className="flex items-center gap-3">
-              <div className="hidden md:flex items-center gap-2 text-[11px] font-mono text-slate-200 bg-white/[0.06] px-3.5 py-1.5 rounded-full border border-white/10 backdrop-blur-sm">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <div className="hidden md:flex items-center gap-2 text-[11px] font-mono text-emerald-100 bg-white/[0.08] px-3.5 py-1.5 rounded-full border border-gold-400/25 backdrop-blur-sm">
+                <span className="w-1.5 h-1.5 rounded-full bg-gold-400" />
                 <span>1 EUR = 655,957 XAF</span>
               </div>
 
-              <div className="inline-flex rounded-full border border-white/15 bg-white/[0.05] p-0.5 text-[11px] font-medium backdrop-blur-sm">
+              <div className="inline-flex rounded-full border border-white/15 bg-white/[0.06] p-0.5 text-[11px] font-medium backdrop-blur-sm">
                 {(['fr', 'en', 'sg'] as Language[]).map((code) => (
                   <button
                     key={code}
                     onClick={() => setLang(code)}
                     className={`px-2.5 py-1 rounded-full transition-all ${
-                      lang === code ? 'bg-white text-sovereign-950 font-bold shadow-sm' : 'text-slate-300 hover:text-white'
+                      lang === code ? 'bg-gold-500 text-sovereign-950 font-bold shadow-sm' : 'text-emerald-100/85 hover:text-white'
                     }`}
                   >
                     {code === 'sg' ? 'Sängö' : code.toUpperCase()}
@@ -286,7 +345,7 @@ export const LandingPageScreen: React.FC = () => {
 
               <button
                 onClick={() => setAuthView('login')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gold-500 hover:bg-[#d6a844] text-sovereign-950 text-xs font-bold shadow-sm transition-all"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gold-500 hover:bg-gold-400 text-sovereign-950 text-xs font-bold shadow-sm transition-all"
               >
                 <Lock className="w-3.5 h-3.5" />
                 {c.signIn}
@@ -298,15 +357,27 @@ export const LandingPageScreen: React.FC = () => {
         {/* Vertically Centered Monumental Hero Stage */}
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-10 text-center">
           <div className="max-w-4xl mx-auto space-y-6">
+            <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-white/[0.08] border border-gold-400/35 text-xs font-medium text-gold-300 backdrop-blur-sm">
+              <CarFlag size="sm" />
+              <span>
+                {tr(
+                  lang,
+                  'Portail National · Interopérable ASYCUDAWorld & CAMCIS',
+                  'National Portal · Interoperable with ASYCUDAWorld & CAMCIS',
+                  'Kötä Yângâ-Da · ASYCUDAWorld & CAMCIS'
+                )}
+              </span>
+            </div>
+
             <h1 className="text-4xl sm:text-6xl lg:text-[64px] font-bold tracking-tight text-white leading-[1.06]">
               {c.heroTitleLine1}
               <br />
-              <span className="bg-gradient-to-r from-white via-slate-100 to-gold-500 bg-clip-text text-transparent">
+              <span className="bg-gradient-to-r from-white via-gold-300 to-gold-500 bg-clip-text text-transparent">
                 {c.heroTitleLine2}
               </span>
             </h1>
 
-            <p className="text-sm sm:text-base lg:text-[17px] text-slate-300 font-normal tracking-wide max-w-2xl mx-auto">
+            <p className="text-sm sm:text-base lg:text-[17px] text-emerald-100/85 font-normal tracking-wide max-w-2xl mx-auto">
               {c.heroSub}
             </p>
 
@@ -314,51 +385,51 @@ export const LandingPageScreen: React.FC = () => {
             <div className="flex flex-wrap items-center justify-center gap-3.5 pt-3">
               <button
                 onClick={() => setAuthView('login')}
-                className="inline-flex items-center gap-2 px-7 py-3.5 rounded-full bg-gold-500 hover:bg-[#d6a844] text-sovereign-950 text-xs sm:text-sm font-bold shadow-xl shadow-black/25 transition-all hover:-translate-y-0.5"
+                className="inline-flex items-center gap-2 px-7 py-3.5 rounded-full bg-gold-500 hover:bg-gold-400 text-sovereign-950 text-xs sm:text-sm font-bold shadow-xl shadow-black/25 transition-all hover:-translate-y-0.5"
               >
                 {c.signIn} <ArrowRight className="w-4 h-4" />
               </button>
               <button
                 onClick={scrollToSimulator}
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.11] hover:bg-white/[0.18] border border-gold-400/40 text-white text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all"
+                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.11] hover:bg-white/[0.18] border border-gold-400/45 text-white text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all"
               >
                 <Calculator className="w-4 h-4 text-gold-400" />
                 {tr(lang, 'Simulateur Fiscal', 'Tax Simulator', 'Dîko Fûtä CEMAC')}
               </button>
               <button
                 onClick={scrollToServices}
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.13] border border-white/20 text-white text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all"
+                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/20 text-white text-xs sm:text-sm font-semibold backdrop-blur-sm transition-all"
               >
-                <QrCode className="w-4 h-4 text-gold-500" />
+                <QrCode className="w-4 h-4 text-gold-400" />
                 {c.tabQr}
               </button>
             </div>
           </div>
         </div>
 
-        {/* Anchored Bottom Glass Metrics Bar + Scroll Cue (Completes the 100dvh Frame) */}
-        <div className="relative z-10 w-full border-t border-white/10 bg-[#051224]/55 backdrop-blur-md">
+        {/* Anchored Bottom Glass Metrics Bar + Scroll Cue */}
+        <div className="relative z-10 w-full border-t border-gold-400/20 bg-[#0D1E0F]/70 backdrop-blur-md">
           <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 py-4 flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 sm:gap-10 w-full md:w-auto">
               {[
                 { val: '99,98%', label: tr(lang, 'Disponibilité nationale', 'National availability', 'Kua tî sîstême') },
                 { val: '4,2 h', label: tr(lang, 'Délai moyen à Beloko', 'Avg. Beloko clearance', 'Lêge Beloko') },
-                { val: '< 10 ms', label: tr(lang, 'Vérification QR hors-ligne', 'Offline QR verification', 'Bâa QR sân-internet') },
+                { val: 'Ed25519', label: tr(lang, 'Vérification QR hors-ligne', 'Offline QR verification', 'Bâa QR sân-internet') },
                 { val: '8 postes', label: tr(lang, 'Frontières connectées', 'Connected border posts', 'Âyângâ-ködörö 8') },
               ].map((m) => (
                 <div key={m.label} className="text-left">
-                  <div className="font-mono text-base sm:text-lg font-bold text-white leading-tight">{m.val}</div>
-                  <div className="text-[11px] text-slate-400">{m.label}</div>
+                  <div className="font-mono text-base sm:text-lg font-bold text-gold-300 leading-tight">{m.val}</div>
+                  <div className="text-[11px] text-emerald-100/70">{m.label}</div>
                 </div>
               ))}
             </div>
 
             <button
               onClick={scrollToServices}
-              className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-gold-500 transition-colors shrink-0 group"
+              className="inline-flex items-center gap-2 text-xs font-medium text-emerald-100 hover:text-gold-400 transition-colors shrink-0 group"
             >
               <span>{c.scrollCta}</span>
-              <span className="w-7 h-7 rounded-full border border-white/20 flex items-center justify-center group-hover:border-gold-500 transition-colors">
+              <span className="w-7 h-7 rounded-full border border-gold-400/35 flex items-center justify-center group-hover:border-gold-400 transition-colors">
                 <ChevronDown className="w-4 h-4" />
               </span>
             </button>
@@ -373,11 +444,11 @@ export const LandingPageScreen: React.FC = () => {
         {/* Dedicated Public CEMAC / CAR Customs Tax Simulator */}
         <section
           id="public-tax-simulator"
-          className="bg-white rounded-2xl shadow-panel border border-slate-200/80 overflow-hidden scroll-mt-6"
+          className="bg-white rounded-2xl shadow-panel border border-sovereign-200/80 overflow-hidden scroll-mt-6"
         >
-          <div className="px-6 py-5 bg-gradient-to-r from-[#071A33] via-[#0B2545] to-[#113562] text-white flex flex-wrap items-center justify-between gap-4">
+          <div className="px-6 py-5 bg-gradient-to-r from-[#122614] via-[#1B3B1E] to-[#2A582E] text-white flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
-              <div className="w-10 h-10 rounded-xl bg-white/10 border border-gold-500/40 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-white/10 border border-gold-400/45 flex items-center justify-center shrink-0">
                 <Calculator className="w-5 h-5 text-gold-400" />
               </div>
               <div>
@@ -662,7 +733,18 @@ export const LandingPageScreen: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {estTax.lines.length === 0 ? (
+                      {!simValidation.valid ? (
+                        <tr>
+                          <td colSpan={3} className="py-5 px-4 text-center text-rose-700 bg-rose-50 font-medium">
+                            {tr(
+                              lang,
+                              'Saisie invalide : la valeur facture doit être > 0 et les frais (fret, assurance, ajustements) ne peuvent être négatifs.',
+                              'Invalid input: invoice value must be > 0 and freight/insurance/adjustments cannot be negative.',
+                              'Saisie ayeke nzönî pêpë : ngërë tî facture adoit ti hon 0.'
+                            )}
+                          </td>
+                        </tr>
+                      ) : estTax.lines.length === 0 ? (
                         <tr>
                           <td colSpan={3} className="py-6 text-center text-slate-400">
                             {tr(lang, 'Chargement du tarif douanier…', 'Loading tariff schedule…', 'Mû tarif…')}
@@ -732,55 +814,126 @@ export const LandingPageScreen: React.FC = () => {
 
           <div className="p-6">
             {tool === 'QR' && (
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
                 <div className="md:col-span-6 space-y-3">
                   <div className="relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                    <input
+                    <textarea
+                      rows={3}
                       value={qrQuery}
                       onChange={(e) => setQrQuery(e.target.value)}
-                      placeholder={tr(lang, 'N° BESC ou Bon à Enlever…', 'BESC or Release Order (BAE) No.…', 'N° BESC wala BAE…')}
-                      className="w-full pl-10 pr-4 py-2.5 font-mono text-sm border border-slate-300 rounded-xl text-sovereign-900 focus:outline-none focus:border-sovereign-800 focus:ring-2 focus:ring-sovereign-800/15"
+                      placeholder={tr(
+                        lang,
+                        'Collez un jeton JWT signé Ed25519 (BESC ou Bon à Enlever)…',
+                        'Paste an Ed25519-signed JWT token (BESC or BAE Release Order)…',
+                        'Zîa jeton JWT Ed25519 (BESC wala BAE)…'
+                      )}
+                      className="w-full pl-10 pr-4 py-2.5 font-mono text-xs border border-sovereign-200 rounded-xl text-sovereign-900 focus:outline-none focus:border-sovereign-700 focus:ring-2 focus:ring-sovereign-700/15"
                     />
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                    {['BESC-2026-CMDOU-004192', '2026-CFBG-IM4-000911', 'FAUX-999'].map((ex) => (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                    {sampleTokens.map((item) => (
                       <button
-                        key={ex}
-                        onClick={() => setQrQuery(ex)}
-                        className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-sovereign-100 text-sovereign-900 transition-colors"
+                        key={item.ref}
+                        type="button"
+                        onClick={() => setQrQuery(item.token)}
+                        className="px-2.5 py-1 rounded-full bg-sovereign-50 hover:bg-sovereign-100 border border-sovereign-200 text-sovereign-900 transition-colors"
                       >
-                        {ex}
+                        ✓ {item.type}: {item.ref}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = sampleTokens[0]?.token || qrQuery;
+                        setQrQuery(tamperSignedJwtPayload(base));
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 transition-colors"
+                    >
+                      ⛔ {tr(lang, 'Tester un jeton altéré (1 octet)', 'Test tampered token (1 byte)', 'Bâa jeton tî wataka')}
+                    </button>
                   </div>
                 </div>
 
                 <div className="md:col-span-6">
-                  {qrValid ? (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 flex items-center gap-4">
-                      <QrGraphic seed={qrQuery} size={76} />
-                      <div className="min-w-0 space-y-1 text-xs">
-                        <div className="inline-flex items-center gap-1.5 text-emerald-800 font-bold">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                          {tr(lang, 'Authentique · Signature certifiée', 'Authentic · Certified signature', 'Tâ Mbëtï · Sîgî nzönî')}
-                        </div>
-                        <div className="font-mono font-bold text-sovereign-900 truncate">
-                          {matchedBesc?.bescNumber ?? matchedDau?.dauRef ?? matchedTrackForQr?.bescNumber}
-                        </div>
-                        <div className="text-slate-600 truncate">
-                          {matchedBesc?.importerName ?? matchedDau?.importerName ?? matchedTrackForQr?.importerName}
+                  {verifyingQr ? (
+                    <div className="rounded-xl border border-sovereign-200 bg-sovereign-50/60 p-4 text-xs text-sovereign-800">
+                      {tr(lang, 'Vérification cryptographique Ed25519 en cours…', 'Running WebCrypto Ed25519 signature verification…', 'Na bâa sîgî Ed25519…')}
+                    </div>
+                  ) : qrCryptoResult?.valid ? (
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 space-y-3">
+                      <div className="flex items-center gap-4">
+                        <QrGraphic seed={qrCryptoResult.payload?.ref || qrQuery} size={76} />
+                        <div className="min-w-0 space-y-1 text-xs flex-1">
+                          <div className="inline-flex items-center gap-1.5 text-emerald-900 font-bold">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            {tr(
+                              lang,
+                              `Authentique · Ed25519 vérifié en ${qrCryptoResult.verifyMs} ms`,
+                              `Authentic · Ed25519 verified in ${qrCryptoResult.verifyMs} ms`,
+                              `Tâ Mbëtï · Ed25519 (${qrCryptoResult.verifyMs} ms)`
+                            )}
+                          </div>
+                          <div className="font-mono font-bold text-sovereign-900 truncate">
+                            {qrCryptoResult.payload?.type} · {qrCryptoResult.payload?.ref}
+                          </div>
+                          <div className="text-[11px] text-slate-600 font-mono">
+                            {qrCryptoResult.payload?.office} · NIU {qrCryptoResult.payload?.niu || '—'} · Clé {qrCryptoResult.kid}
+                          </div>
                         </div>
                       </div>
+
+                      {/* F-09: Direct Origin Authority Acquittal Dispatch upon verified arrival */}
+                      <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-emerald-900 font-medium">
+                          {tr(
+                            lang,
+                            'Notification d’arrivée à l’autorité exportatrice (CAMCIS / Congo)',
+                            'Arrival acquittal notice to origin authority (CAMCIS / Congo)',
+                            'Tô mbëtï na CAMCIS / Congo'
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={acquittalBusy}
+                          onClick={async () => {
+                            setAcquittalBusy(true);
+                            const acq = await dispatchOriginAcquittal({ verifiedToken: qrQuery.trim() });
+                            setAcquittalBusy(false);
+                            if (acq) {
+                              setAcquittalReceipt(`${acq.messageRef} · ${acq.originAuthority}`);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sovereign-900 hover:bg-sovereign-800 text-gold-300 font-semibold text-[11px]"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          {acquittalBusy
+                            ? tr(lang, 'Envoi…', 'Sending…', 'Na tô…')
+                            : tr(lang, 'Notifier Autorité d’Origine', 'Notify Origin Authority', 'Tô Apurement')}
+                        </button>
+                      </div>
+                      {acquittalReceipt && (
+                        <div className="rounded-lg bg-white border border-emerald-300 px-3 py-1.5 font-mono text-[11px] text-emerald-900">
+                          ✓ {acquittalReceipt}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 flex items-center gap-3 text-rose-900 text-xs">
                       <XCircle className="w-6 h-6 text-rose-600 shrink-0" />
-                      <div>
+                      <div className="min-w-0">
                         <div className="font-bold">
-                          {tr(lang, 'Document introuvable ou invalide', 'Document not found or invalid', 'Mbëtï ayeke pêpë wala tî wataka')}
+                          {tr(
+                            lang,
+                            'Signature Ed25519 rejetée — Document falsifié ou invalide',
+                            'Ed25519 signature rejected — Forged or invalid document',
+                            'Sîgî Ed25519 ake pêpë — Mbëtï tî wataka'
+                          )}
                         </div>
-                        <div className="text-rose-700 font-mono text-[11px] mt-0.5">{qrQuery}</div>
+                        <div className="text-rose-700 font-mono text-[11px] mt-0.5">
+                          {qrCryptoResult?.reason ?? 'INVALID_OR_UNSIGNED_TOKEN'}
+                          {qrCryptoResult ? ` · ${qrCryptoResult.verifyMs} ms` : ''}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -927,11 +1080,14 @@ export const LandingPageScreen: React.FC = () => {
         </section>
       </main>
 
-      {/* Ultra-Clean Minimal Sovereign Footer */}
-      <footer className="border-t border-slate-200/80 bg-white text-[11px] text-slate-500 py-5">
-        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 flex flex-wrap items-center justify-between gap-2">
-          <span>{tr(lang, '© 2026 DGDDI · République Centrafricaine', '© 2026 DGDDI · Central African Republic', '© 2026 DGDDI · Ködörösêse tî Bêafrika')}</span>
-          <span className="font-mono text-slate-400">WCO DM v4.1 · ISO 20022 · CEMAC · OHADA</span>
+      {/* Ultra-Clean Minimal Sovereign Footer (Avocado Green & Gold + CAR Flag) */}
+      <footer className="border-t border-gold-500/30 bg-sovereign-950 text-[11px] text-emerald-100/80 py-5">
+        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <CarFlag size="sm" />
+            <span>{tr(lang, '© 2026 DGDDI · République Centrafricaine', '© 2026 DGDDI · Central African Republic', '© 2026 DGDDI · Ködörösêse tî Bêafrika')}</span>
+          </div>
+          <span className="font-mono text-gold-300/90">WCO DM v4.1 · ISO 20022 · CEMAC · CGI 2022 · OHADA · ASYCUDAWorld</span>
         </div>
       </footer>
     </div>
